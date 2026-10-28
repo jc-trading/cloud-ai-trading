@@ -6,7 +6,9 @@ bar of each union symbol stamped exactly at that minute) and ``minutes.parquet``
 (mode, per-group gating, stream beat). Each minute rewrites bars first, then
 minutes, both via a temp file and ``os.replace``; a minute counts as recorded
 only once it is in ``minutes.parquet``, so a crash between the two writes
-leaves it unrecorded and the rewrite replaces its bars.
+leaves it unrecorded and the rewrite replaces its bars. Every write is fsynced
+(file, then directory) before the groups commit, so a host crash cannot keep a
+committed ledger row whose minute the journal lost.
 """
 
 from __future__ import annotations
@@ -47,24 +49,45 @@ def _day_dirs(root: Path) -> list[str]:
     return sorted(out)
 
 
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _write_atomic(path: Path, df: pd.DataFrame) -> None:
     tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
     try:
-        df.to_parquet(tmp, index=False)
+        with open(tmp, "wb") as f:
+            df.to_parquet(f, index=False)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _fsync_dir(path.parent)
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
     try:
-        tmp.write_text(text)
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _fsync_dir(path.parent)
 
 
 class Journal:

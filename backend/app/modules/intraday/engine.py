@@ -50,8 +50,10 @@ from quant.backtest.intraday import DayContext, GroupDayState, step
 from quant.backtest.intraday_costs import IntradayCostModel
 from quant.data import calendar, intraday_data, store
 from quant.engine.intraday_strategies import ORBConfig, orb_score
-from quant.engine.strategies import get_spec
-from quant.engine.trade_rules import IntradayTradeSettings, parse_trade_settings
+from quant.engine.strategies import StrategyParamsError, get_spec
+from quant.engine.trade_rules import (
+    IntradayTradeSettings, TradeSettingsError, parse_trade_settings,
+)
 
 from app.modules.backtests.models import BacktestRun
 from app.modules.intraday.journal import Journal
@@ -273,7 +275,6 @@ class IntradayEngine:
         self.mode: str | None = None
         self.engine_fail_closed: str | None = None
         self._alerted: set = set()
-        self._day_cache: dict = {}
         self._clear_session()
 
     def _clear_session(self) -> None:
@@ -289,6 +290,7 @@ class IntradayEngine:
         self.fail_closed: dict[str, str] = {}
         self.gating: dict[str, str] = {}
         self._retries: Counter = Counter()
+        self._day_cache: dict = {}
 
     def now(self) -> pd.Timestamp:
         if self.replay_day is not None:
@@ -562,13 +564,27 @@ class IntradayEngine:
         for gid, account_id, status in rows:
             g = groups[str(gid)]
             refused = g["refused"]
+            cfg, reason = None, None
+            try:
+                trade = parse_trade_settings(g["trade_json"], timeframe="1m") \
+                    or IntradayTradeSettings()
+            except TradeSettingsError as e:
+                trade = IntradayTradeSettings()
+                reason = f"frozen trade settings no longer parse: {e}"
+            if refused is None and reason is None:
+                try:
+                    cfg = get_spec(g["strategy_key"]).build(g["params"])
+                except StrategyParamsError as e:
+                    reason = f"frozen params no longer build: {e}"
+            if reason is not None:
+                refused = refused or f"{g['name']}: {reason}"
+                logger.error("1m strategy group refused on load: %s: %s", g["name"], reason)
+                self._alert_once((S, str(gid), "refused"), "data_fail_closed", "critical",
+                                 f"⛔ [{g['name']}] 1m refused for {S}: {reason}")
             runtimes.append(IntradayRuntime(
                 group_id=gid, name=g["name"], status=status, account_id=account_id,
                 strategy_key=g["strategy_key"], params=g["params"], trade_json=g["trade_json"],
-                cfg=None if refused is not None else get_spec(g["strategy_key"]).build(g["params"]),
-                trade=parse_trade_settings(g["trade_json"], timeframe="1m")
-                or IntradayTradeSettings(),
-                score_floor=g["score_floor"], refused=refused))
+                cfg=cfg, trade=trade, score_floor=g["score_floor"], refused=refused))
         self._clear_session()
         self.session = S
         self.journal = journal
@@ -916,8 +932,10 @@ def main(argv=None) -> int:
             return 3
         return asyncio.run(_amain(journal_root=live_root, replay_day=None, stop_after=None))
     url = make_url(settings.DATABASE_URL)
-    if url.host == "postgres" or url.port == 5433:
-        logger.error("replay refuses the live database (%s:%s)", url.host, url.port)
+    if (url.host or "").lower() in ("postgres", "cat_postgres") or url.port == 5433 \
+            or url.database == "cloudaitrading":
+        logger.error("replay refuses the live database (%s:%s/%s)", url.host, url.port,
+                     url.database)
         return 3
     if args.journal_root is None or Path(args.journal_root).resolve() == live_root.resolve():
         logger.error("replay needs a --journal-root other than the live journal")

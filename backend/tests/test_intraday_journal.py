@@ -150,3 +150,59 @@ def test_j8_latest_session_ignores_non_day_dirs(tmp_path):
     (tmp_path / "2026-10-21").mkdir()
     (tmp_path / "zzzz").mkdir()
     assert Journal.latest_session(tmp_path) == date(2026, 10, 21)
+
+
+def test_j9_every_write_fsyncs_the_file_then_replaces_then_fsyncs_the_dir(tmp_path,
+                                                                          monkeypatch):
+    j = Journal(tmp_path, S)
+    j.dir.mkdir(parents=True)
+    dir_ino = os.stat(j.dir).st_ino
+    real_fsync, real_replace = os.fsync, os.replace
+    calls = []
+
+    def fsync(fd):
+        ino = os.fstat(fd).st_ino
+        calls.append(("dir",) if ino == dir_ino else ("file", ino))
+        return real_fsync(fd)
+
+    def replace(src, dst):
+        calls.append(("replace", os.stat(src).st_ino, os.path.basename(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(journal_module.os, "fsync", fsync)
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+
+    def assert_ordered(*names):
+        assert len(calls) == 3 * len(names), calls
+        for k, name in enumerate(names):
+            file_sync, swap, dir_sync = calls[3 * k:3 * k + 3]
+            assert file_sync[0] == "file" and swap == ("replace", file_sync[1], name)
+            assert dir_sync == ("dir",)
+        calls.clear()
+
+    j.write_context({"session": S.isoformat()}, {"AAA": _prior()})
+    assert_ordered("prior.parquet", "context.json")
+    _append(j, T0, {"AAA": _bar(10.0)})
+    assert_ordered("bars.parquet", "minutes.parquet")
+
+    def failing_file_fsync(fd):
+        if os.fstat(fd).st_ino != dir_ino:
+            raise OSError("I/O error")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(journal_module.os, "fsync", failing_file_fsync)
+    with pytest.raises(OSError):
+        _append(j, T0 + M, {"AAA": _bar(11.0)})
+    assert calls == []
+    assert j.minutes() == [T0]
+    assert [p.name for p in j.dir.iterdir() if ".tmp-" in p.name] == []
+
+    def failing_dir_fsync(fd):
+        if os.fstat(fd).st_ino == dir_ino:
+            raise OSError("fsync on a directory is not supported")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(journal_module.os, "fsync", failing_dir_fsync)
+    _append(j, T0 + M, {"AAA": _bar(12.0)})
+    assert j.minutes() == [T0, T0 + M]
+    assert j.read_minute(T0 + M)[0]["AAA"]["open"] == 12.0

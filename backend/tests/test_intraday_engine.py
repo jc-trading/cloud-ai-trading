@@ -1039,3 +1039,188 @@ async def test_e4_a_recovered_stream_clears_the_engine_fail_closed(rig):
     meta = await rig.scalar(select(HeartbeatRecord.meta).where(
         HeartbeatRecord.name == HEARTBEAT_NAME))
     assert meta["fail_closed"] is None and meta["phase"] in ("live", "catchup")
+
+
+# --- P5c-1b hardening (day cache per session, refused on load, replay guard) ---------
+
+@pytest.mark.asyncio
+async def test_e24_the_day_cache_holds_only_the_running_session(rig):
+    a = await rig.add_group("A", ["AAA", "BBB"])
+    write_symbol(S, "AAA", 50.0, 1, crash_at=60)
+    write_symbol(S, "BBB", 40.0, 2)
+    reference = await _savepoint_reference(rig, a, None, rig.tmp / "j1")
+    eng = await replay(rig, stop_after=30, journal_root=rig.tmp / "j2")
+    assert set(eng._day_cache) == {"AAA", "BBB"}
+    eng = await replay(rig, journal_root=rig.tmp / "j2")
+    assert eng.replay_done and eng.session is None
+    assert eng._day_cache == {}
+    assert await rig.events(a) == reference
+
+
+@pytest.mark.asyncio
+async def test_e25_params_that_no_longer_build_refuse_the_group_on_load(rig):
+    import json
+
+    a = await rig.add_group("A", ["AAA"])
+    r = await rig.add_group("R", ["BBB"])
+    write_symbol(S, "AAA", 50.0, 1)
+    write_symbol(S, "BBB", 40.0, 2, crash_at=5)
+    eng = rig.engine()
+    await prime(rig, eng)
+    await live(rig, eng, T0)
+    assert gating(rig, T0) == {a.gid: "ok", r.gid: "ok"}
+    path = rig.journal().dir / "context.json"
+    context = json.loads(path.read_text())
+    context["groups"][r.gid]["params"] = {"signal": {"range_minutes": 15, "retired_knob": 1}}
+    path.write_text(json.dumps(context, sort_keys=True))
+    async with rig.factory() as db:
+        row = await db.get(IntradayGroupState, r.id)
+        state = state_from_json(row.state_json)
+        state.lots["BBB"] = OpenLot("BBB", 10.0, 40.0, 39.0, None, T0, 1.0, 40.0, 1, None,
+                                    RTH[1] - 6 * M)
+        state.cash = 1600.0
+        row.state_json = state_to_json(state)
+        acct = await db.get(SimAccount, r.account_id)
+        acct.cash = _dec(1600)
+        db.add(SimPosition(account_id=r.account_id, symbol="BBB", status="open",
+                           shares=_dec(10), avg_cost=_dec(40), stop=_dec(39), r_unit=_dec(1),
+                           high_water=_dec(40), entry_date=S, adds_done=0, reversal_count=0,
+                           bars_held=1))
+        await db.commit()
+    eng = rig.engine()
+    await prime(rig, eng, T0 + 2 * M)
+    for i in range(1, 26):
+        await live(rig, eng, T0 + i * M)
+    by_gid = {str(rt.group_id): rt for rt in eng.runtimes}
+    assert by_gid[r.gid].cfg is None and "retired_knob" in by_gid[r.gid].refused
+    assert by_gid[a.gid].cfg is not None and by_gid[a.gid].refused is None
+    assert eng.fail_closed == {}
+    assert gating(rig, T0 + M) == {a.gid: "ok", r.gid: "refused"}
+    assert gating(rig, T0 + 25 * M) == {a.gid: "ok", r.gid: "refused"}
+    sells = [e for e in await rig.events(r) if e[2] == "fill"]
+    assert [(e[3], e[4], e[5], pd.Timestamp(e[0])) for e in sells] == \
+        [("sell", "BBB", "hard_stop", T0 + 5 * M)]
+    assert await rig.open_positions(r) == []
+    assert any(e[2] == "fill" and e[3] == "buy" for e in await rig.events(a))
+    await eng._load_session(S)
+    drain(rig, eng)
+    alerts = rig.critical("frozen params no longer build")
+    assert len(alerts) == 1 and r.name in alerts[0] and "retired_knob" in alerts[0]
+
+
+@pytest.mark.parametrize("url", [
+    "postgresql+asyncpg://u:p@cat_postgres:5432/p5c_rehearsal",
+    "postgresql+asyncpg://u:p@localhost:5434/cloudaitrading",
+])
+def test_e19_replay_refuses_the_live_container_and_database_name(monkeypatch, tmp_path, url):
+    def connect(**_kw):
+        raise AssertionError("replay guard let a live database through")
+
+    monkeypatch.setattr(engine_module, "_amain", connect)
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    assert engine_module.main(["--replay-day", S.isoformat(),
+                               "--journal-root", str(tmp_path / "j")]) == 3
+
+
+async def _hold_crashing_lot(rig, g):
+    async with rig.factory() as db:
+        row = await db.get(IntradayGroupState, g.id)
+        state = state_from_json(row.state_json)
+        state.lots["BBB"] = OpenLot("BBB", 10.0, 40.0, 39.0, None, T0, 1.0, 40.0, 1, None,
+                                    RTH[1] - 6 * M)
+        state.cash = 1600.0
+        row.state_json = state_to_json(state)
+        acct = await db.get(SimAccount, g.account_id)
+        acct.cash = _dec(1600)
+        db.add(SimPosition(account_id=g.account_id, symbol="BBB", status="open",
+                           shares=_dec(10), avg_cost=_dec(40), stop=_dec(39), r_unit=_dec(1),
+                           high_water=_dec(40), entry_date=S, adds_done=0, reversal_count=0,
+                           bars_held=1))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_e25_trade_settings_that_no_longer_parse_refuse_the_group_on_load(rig):
+    import json
+
+    a = await rig.add_group("A", ["AAA"])
+    r = await rig.add_group("R", ["BBB"])
+    write_symbol(S, "AAA", 50.0, 1)
+    write_symbol(S, "BBB", 40.0, 2, crash_at=5)
+    eng = rig.engine()
+    await prime(rig, eng)
+    await live(rig, eng, T0)
+    assert gating(rig, T0) == {a.gid: "ok", r.gid: "ok"}
+    path = rig.journal().dir / "context.json"
+    context = json.loads(path.read_text())
+    context["groups"][r.gid]["trade_json"] = {"retired_trade_knob": 1}
+    path.write_text(json.dumps(context, sort_keys=True))
+    await _hold_crashing_lot(rig, r)
+    eng = rig.engine()
+    await prime(rig, eng, T0 + 2 * M)
+    for i in range(1, 26):
+        await live(rig, eng, T0 + i * M)
+    by_gid = {str(rt.group_id): rt for rt in eng.runtimes}
+    assert by_gid[r.gid].cfg is None and "retired_trade_knob" in by_gid[r.gid].refused
+    assert by_gid[r.gid].trade == IntradayTradeSettings()
+    assert by_gid[a.gid].cfg is not None and by_gid[a.gid].refused is None
+    assert eng.fail_closed == {}
+    assert gating(rig, T0 + 25 * M) == {a.gid: "ok", r.gid: "refused"}
+    sells = [e for e in await rig.events(r) if e[2] == "fill"]
+    assert [(e[3], e[4], e[5], pd.Timestamp(e[0])) for e in sells] == \
+        [("sell", "BBB", "hard_stop", T0 + 5 * M)]
+    assert await rig.open_positions(r) == []
+    assert any(e[2] == "fill" and e[3] == "buy" for e in await rig.events(a))
+    await eng._load_session(S)
+    drain(rig, eng)
+    alerts = rig.critical("1m refused for")
+    assert len(alerts) == 1 and "frozen trade settings no longer parse" in alerts[0]
+
+
+@pytest.mark.asyncio
+async def test_e25_a_group_refused_at_start_with_unparseable_trade_settings_still_runs(rig):
+    a = await rig.add_group("A", ["AAA"])
+    r = await rig.add_group("R", ["BBB"])
+    async with rig.factory() as db:
+        group = await db.get(StrategyGroup, r.id)
+        group.trade_settings_json = {"holding_style": "swing"}
+        await db.commit()
+    write_symbol(S, "AAA", 50.0, 1)
+    write_symbol(S, "BBB", 40.0, 2, crash_at=5)
+    eng = rig.engine()
+    await prime(rig, eng)
+    await live(rig, eng, T0)
+    entry = rig.journal().read_context()["groups"][r.gid]
+    assert "holding_style" in entry["refused"]
+    assert entry["trade_json"] == {"holding_style": "swing"}
+    assert gating(rig, T0) == {a.gid: "ok", r.gid: "refused"}
+    assert len(rig.critical("frozen trade settings no longer parse")) == 1
+    await _hold_crashing_lot(rig, r)
+    eng = rig.engine()
+    await prime(rig, eng, T0 + 2 * M)
+    for i in range(1, 7):
+        await live(rig, eng, T0 + i * M)
+    rt = {str(x.group_id): x for x in eng.runtimes}[r.gid]
+    assert rt.refused == entry["refused"] and rt.cfg is None
+    assert eng.fail_closed == {}
+    assert gating(rig, T0 + 6 * M) == {a.gid: "ok", r.gid: "refused"}
+    sells = [e for e in await rig.events(r) if e[2] == "fill"]
+    assert [(e[3], e[4], e[5], pd.Timestamp(e[0])) for e in sells] == \
+        [("sell", "BBB", "hard_stop", T0 + 5 * M)]
+    await eng._load_session(S)
+    drain(rig, eng)
+    assert len(rig.critical("frozen trade settings no longer parse")) == 2
+
+
+@pytest.mark.parametrize("url", [
+    "postgresql+asyncpg://u:p@CAT_POSTGRES:5432/x",
+    "postgresql+asyncpg://u:p@Postgres:5432/x",
+])
+def test_e19_replay_refuses_the_live_host_in_any_case(monkeypatch, tmp_path, url):
+    def connect(**_kw):
+        raise AssertionError("replay guard let a live database through")
+
+    monkeypatch.setattr(engine_module, "_amain", connect)
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    assert engine_module.main(["--replay-day", S.isoformat(),
+                               "--journal-root", str(tmp_path / "j")]) == 3
