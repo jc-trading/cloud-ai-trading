@@ -41,9 +41,10 @@
       </div>
       <div class="jd-card-body" style="display:flex; flex-wrap:wrap; gap:12px;">
         <div v-for="h in heartbeats" :key="h.name" class="jd-badge"
-             :class="beatClass(h)" style="padding:8px 12px; font-size:13px;">
+             :class="h.name === 'intraday_engine' ? engineChip(h.meta, ageS(h)).cls : beatClass(h)" style="padding:8px 12px; font-size:13px;">
           <span class="font-mono">{{ h.name }}</span>
           <span style="color: var(--jd-text-muted)"> — {{ beatAge(h) }}</span>
+          <span v-if="h.name === 'intraday_engine'" style="color: var(--jd-text-muted)"> · {{ engineChip(h.meta, ageS(h)).text }}</span>
         </div>
         <div v-if="!heartbeats.length && !loading" style="color: var(--jd-text-muted)">
           No heartbeats yet — system has not run.
@@ -193,6 +194,7 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import { getNightWatchLog } from '@/api/nightwatch'
 import { getGroupRuns } from '@/api/strategyGroups'
 import { useStrategyGroupsStore } from '@/stores/strategyGroups'
+import { engineChip } from '@/composables/useIntraday'
 
 const groups = useStrategyGroupsStore()
 
@@ -279,6 +281,8 @@ const beatAge = (h) => {
   if (mins < 48 * 60) return `${Math.floor(mins / 60)}h ago`
   return `${Math.floor(mins / 1440)}d ago`
 }
+
+const ageS = (h) => (h.last_beat_at ? (Date.now() - new Date(h.last_beat_at).getTime()) / 1000 : null)
 
 const beatClass = (h) => {
   if (!h.last_beat_at) return ''

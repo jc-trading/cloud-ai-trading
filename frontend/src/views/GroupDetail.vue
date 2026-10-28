@@ -83,6 +83,8 @@
         </section>
       </div>
 
+      <GroupIntraday v-if="group.timeframe === '1m'" :group-id="id" :group-name="group.name" />
+
       <section class="jd-card">
         <div class="jd-card-header"><h2 class="jd-card-title">Cycle runs — last 30 days</h2></div>
         <div class="jd-card-body">
@@ -186,6 +188,7 @@ import { ref, reactive, onMounted, watch } from 'vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Modal from '@/components/common/Modal.vue'
 import GroupBacktests from '@/components/groups/GroupBacktests.vue'
+import GroupIntraday from '@/components/groups/GroupIntraday.vue'
 import { getStrategyGroup, getGroupRuns, setGroupStatus, getGroupScreen } from '@/api/strategyGroups'
 import { useAuthStore } from '@/stores/auth'
 import { useStrategyGroupsStore } from '@/stores/strategyGroups'

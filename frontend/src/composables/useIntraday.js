@@ -44,3 +44,25 @@ export const backtestFieldOf = (piece) => {
   if (piece.startsWith('1m runs: start')) return 'start'
   return piece.match(/^(kind|start|end|is_years|oos_years|is_sessions|oos_sessions|grid)/)?.[1] || null
 }
+
+export const etTime = (iso) => {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+}
+
+const WAITING_PHASES = ['waiting_stream', 'waiting_sip', 'waiting_migration']
+
+// 180 = the watchdog's INTRADAY_ENGINE_STALE
+export const engineChip = (meta, ageS) => {
+  if (!meta) return { cls: 'yellow', text: 'no meta' }
+  let cls = 'green'
+  if (meta.fail_closed || ageS == null || ageS >= 180) cls = 'red'
+  else if (WAITING_PHASES.includes(meta.phase)) cls = 'yellow'
+  const text = [
+    meta.phase || 'unknown',
+    meta.lag_s != null ? `lag ${meta.lag_s}s` : null,
+    meta.mode,
+    meta.fail_closed ? `fail-closed: ${meta.fail_closed}` : null,
+  ].filter(Boolean).join(' · ')
+  return { cls, text }
+}
