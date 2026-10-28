@@ -37,7 +37,7 @@ from app.modules.market.models import (  # noqa: F401
     SecurityShareFact,
 )
 from app.modules.strategy_groups.models import StrategyGroup, StrategyGroupRun  # noqa: F401
-from app.modules.intraday.models import IntradayWatch  # noqa: F401
+from app.modules.intraday.models import IntradayEvent, IntradayGroupState, IntradayWatch  # noqa: F401
 from app.modules.backtests.models import BacktestRun  # noqa: F401
 from app.modules.notifications.models import (  # noqa: F401
     NotificationChannel,
@@ -85,4 +85,6 @@ __all__ = [
     "NewsOutcome",
     "NewsSourceScoreHistory",
     "IntradayWatch",
+    "IntradayEvent",
+    "IntradayGroupState",
 ]

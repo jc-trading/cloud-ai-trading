@@ -142,15 +142,19 @@ class SimLedgerService:
                           recommendation_id: UUID | None = None,
                           position: SimPosition | None = None,
                           equity_for_risk: float | None = None,
-                          risk_pct: float = config.PER_TRADE_RISK_PCT) -> SimOrder | None:
+                          risk_pct: float = config.PER_TRADE_RISK_PCT,
+                          cost_model: CostModel | None = None, order_type: str = "market",
+                          filled_at: datetime | None = None) -> SimOrder | None:
         """BUY: open a new lot, or pyramid into the existing open lot (the lot
         mutates — one open lot per account+symbol by schema). Returns None when
-        this idempotency key was already booked (re-run safe)."""
+        this idempotency key was already booked (re-run safe). The last three
+        kwargs let the 1m engine pass the bar time and the 1m cost model;
+        omitted, behaviour is unchanged."""
         if qty <= 0 or raw_price <= 0 or _dec(qty) <= 0:
             raise SimLedgerError(f"bad qty/price for {symbol}: {qty}/{raw_price}")
         if await SimLedgerService.already_booked(db, idempotency_key):
             return None
-        price = _COSTS.entry_fill(float(raw_price), adv=adv)
+        price = (cost_model or _COSTS).entry_fill(float(raw_price), adv=adv)
         cost = qty * price
         if cost > float(account.cash) + 1e-9:
             raise InsufficientCash(
@@ -184,14 +188,19 @@ class SimLedgerService:
 
         order = SimOrder(account_id=account.id, position_id=pos.id,
                          recommendation_id=recommendation_id, symbol=symbol,
-                         side="buy", qty=_dec(qty), order_type="market",
+                         side="buy", qty=_dec(qty), order_type=order_type,
                          status="filled", reason=reason,
                          idempotency_key=idempotency_key,
-                         filled_at=datetime.now(timezone.utc))
+                         filled_at=(filled_at if filled_at is not None
+                                    else datetime.now(timezone.utc)))
         db.add(order)
         await db.flush()
-        db.add(SimFill(order_id=order.id, price=_dec(price),
-                       raw_price=_dec(raw_price), qty=_dec(qty)))
+        if filled_at is not None:
+            db.add(SimFill(order_id=order.id, price=_dec(price),
+                           raw_price=_dec(raw_price), qty=_dec(qty), filled_at=filled_at))
+        else:
+            db.add(SimFill(order_id=order.id, price=_dec(price),
+                           raw_price=_dec(raw_price), qty=_dec(qty)))
         account.cash = _dec(float(account.cash) - cost)
         return order
 
@@ -199,29 +208,38 @@ class SimLedgerService:
     async def close_position(db: AsyncSession, account: SimAccount,
                              position: SimPosition, *, raw_price: float,
                              reason: str, idempotency_key: str,
-                             adv: float | None = None) -> SimOrder | None:
+                             adv: float | None = None,
+                             cost_model: CostModel | None = None, order_type: str = "market",
+                             filled_at: datetime | None = None) -> SimOrder | None:
         """SELL the whole lot (rev2 has no partial take-profit). Returns None
-        when already booked under this idempotency key."""
+        when already booked under this idempotency key. The last three kwargs
+        let the 1m engine pass the bar time and the 1m cost model; omitted,
+        behaviour is unchanged."""
         if position.status != "open":
             raise SimLedgerError(f"{position.symbol}: position not open")
         if await SimLedgerService.already_booked(db, idempotency_key):
             return None
         qty = float(position.shares)
-        price = _COSTS.exit_fill(float(raw_price), adv=adv)
+        price = (cost_model or _COSTS).exit_fill(float(raw_price), adv=adv)
 
         order = SimOrder(account_id=account.id, position_id=position.id,
                          symbol=position.symbol, side="sell", qty=_dec(qty),
-                         order_type="market", status="filled", reason=reason,
+                         order_type=order_type, status="filled", reason=reason,
                          idempotency_key=idempotency_key,
-                         filled_at=datetime.now(timezone.utc))
+                         filled_at=(filled_at if filled_at is not None
+                                    else datetime.now(timezone.utc)))
         db.add(order)
         await db.flush()
-        db.add(SimFill(order_id=order.id, price=_dec(price),
-                       raw_price=_dec(raw_price), qty=_dec(qty)))
+        if filled_at is not None:
+            db.add(SimFill(order_id=order.id, price=_dec(price),
+                           raw_price=_dec(raw_price), qty=_dec(qty), filled_at=filled_at))
+        else:
+            db.add(SimFill(order_id=order.id, price=_dec(price),
+                           raw_price=_dec(raw_price), qty=_dec(qty)))
         account.cash = _dec(float(account.cash) + qty * price)
         position.status = "closed"
         position.close_reason = reason
-        position.closed_at = datetime.now(timezone.utc)
+        position.closed_at = filled_at if filled_at is not None else datetime.now(timezone.utc)
         return order
 
     @staticmethod

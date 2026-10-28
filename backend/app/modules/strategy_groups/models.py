@@ -25,7 +25,7 @@ TIMEFRAMES = ("1d", "1m")
 # open lots managed (exits, stops, protections, snapshots)
 SIGNAL_STATUSES = ("active",)
 MANAGED_STATUSES = ("active", "paused")
-RUN_CYCLES = ("signal", "entry", "position")
+RUN_CYCLES = ("signal", "entry", "position", "intraday", "intraday_parity")
 RUN_OUTCOMES = ("ok", "skipped", "blocked", "fail_closed", "error")
 
 

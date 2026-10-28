@@ -151,3 +151,82 @@ def test_equity_marks_at_quotes_with_cost_fallback():
     p2 = _open_pos("MSFT", shares=2, avg=300.0)
     eq = SimLedgerService.equity(acct, [p1, p2], {"AAPL": 110.0})  # MSFT quote missing
     assert eq == pytest.approx(500 + 10 * 110.0 + 2 * 300.0)
+
+
+# --- P5c: the 1m engine's kwargs (cost model, order type, bar time) ----------
+
+from datetime import datetime, timezone  # noqa: E402
+
+from quant.backtest.costs import CostModel  # noqa: E402
+from quant.backtest.intraday_costs import IntradayCostModel  # noqa: E402
+
+BAR_TS = datetime(2026, 10, 21, 14, 7, tzinfo=timezone.utc)
+
+
+def _buy(db, acct, **kw):
+    return asyncio.run(SimLedgerService.open_or_add(
+        db, acct, symbol="CHEAP", qty=50.0, raw_price=3.0, stop=2.9, reason="entry",
+        idempotency_key="k-1m", trade_date=date(2026, 10, 21), **kw))
+
+
+def test_s1_defaults_book_exactly_as_before():
+    acct = _account(cash=2000.0)
+    db = _FakeSession([None, None])
+    _buy(db, acct)
+    order = next(o for o in db.added if isinstance(o, SimOrder))
+    fill = next(o for o in db.added if isinstance(o, SimFill))
+    assert order.order_type == "market"
+    assert fill.filled_at is None
+    assert float(fill.price) == float(_dec(CostModel().entry_fill(3.0)))
+    assert float(acct.cash) == float(_dec(2000.0 - 50.0 * CostModel().entry_fill(3.0)))
+
+
+def test_s2_the_intraday_cost_model_prices_the_fill_and_the_cash():
+    acct = _account(cash=2000.0)
+    db = _FakeSession([None, None])
+    _buy(db, acct, cost_model=IntradayCostModel())
+    fill = next(o for o in db.added if isinstance(o, SimFill))
+    price = IntradayCostModel().entry_fill(3.0)
+    assert price != CostModel().entry_fill(3.0)          # the one-tick floor bites at $3
+    assert float(fill.price) == float(_dec(price))
+    assert float(acct.cash) == float(_dec(2000.0 - 50.0 * price))
+    pos = _open_pos(symbol="CHEAP", shares=50.0, avg=3.0, stop=2.9)
+    db = _FakeSession([None])
+    asyncio.run(SimLedgerService.close_position(
+        db, acct, pos, raw_price=3.2, reason="take_profit", idempotency_key="x-1m",
+        cost_model=IntradayCostModel()))
+    sell = next(o for o in db.added if isinstance(o, SimFill))
+    assert float(sell.price) == float(_dec(IntradayCostModel().exit_fill(3.2)))
+
+
+def test_s3_filled_at_lands_on_order_fill_and_closed_lot():
+    acct = _account(cash=2000.0)
+    db = _FakeSession([None, None])
+    _buy(db, acct, filled_at=BAR_TS)
+    order = next(o for o in db.added if isinstance(o, SimOrder))
+    fill = next(o for o in db.added if isinstance(o, SimFill))
+    assert order.filled_at == BAR_TS and fill.filled_at == BAR_TS
+    pos = _open_pos(symbol="CHEAP", shares=50.0, avg=3.0, stop=2.9)
+    db = _FakeSession([None])
+    asyncio.run(SimLedgerService.close_position(
+        db, acct, pos, raw_price=2.9, reason="hard_stop", idempotency_key="x-1m",
+        filled_at=BAR_TS))
+    order = next(o for o in db.added if isinstance(o, SimOrder))
+    fill = next(o for o in db.added if isinstance(o, SimFill))
+    assert order.filled_at == BAR_TS and fill.filled_at == BAR_TS
+    assert pos.closed_at == BAR_TS
+
+
+def test_s4_order_type_is_recorded():
+    acct = _account(cash=2000.0)
+    db = _FakeSession([None, None])
+    _buy(db, acct, order_type="limit")
+    assert next(o for o in db.added if isinstance(o, SimOrder)).order_type == "limit"
+    pos = _open_pos(symbol="CHEAP", shares=50.0, avg=3.0, stop=2.9)
+    db = _FakeSession([None])
+    asyncio.run(SimLedgerService.close_position(
+        db, acct, pos, raw_price=2.9, reason="hard_stop", idempotency_key="x-1m",
+        order_type="stop"))
+    order = next(o for o in db.added if isinstance(o, SimOrder))
+    assert order.order_type == "stop"
+    assert next(o for o in db.added if isinstance(o, SimFill)).filled_at is None

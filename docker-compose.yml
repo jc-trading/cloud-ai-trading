@@ -386,6 +386,52 @@ services:
       replicas: 1
     command: python -m quant.data.stream
 
+  # 1m intraday engine (P5c): the only writer of 1m groups' sim ledgers; reads the
+  # stream's 1min files, holds no data keys; a PG advisory lock refuses a second one.
+  intraday-engine:
+    container_name: cat_intraday_engine
+    image: cloud-ai-trading-celery-worker:latest
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/cloudaitrading
+      DATABASE_URL_SYNC: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/cloudaitrading
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      AI_PROVIDER: ${AI_PROVIDER:-claude}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/2
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      DEBUG: ${DEBUG:-False}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_APP_PASSWORD: ${SMTP_APP_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/tasks:/app/tasks
+      - ./backend/migrations:/app/migrations
+      - ./backend/alembic.ini:/app/alembic.ini
+      - ./backend/tests:/app/tests
+      - ./quant:/app/quant
+      - ./cat-data:/app/cat-data
+      - ./stock-market-data:/app/stock-market-data
+      - ./runtime:/app/runtime
+    networks:
+      - cat_network
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 768m
+    deploy:
+      replicas: 1
+    command: python -m app.modules.intraday.engine
+
 volumes:
   postgres_data:
   redis_data:

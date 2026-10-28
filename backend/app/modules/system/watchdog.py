@@ -350,6 +350,60 @@ async def _check_intraday_nightly() -> None:
         _last_alert_at.pop(check, None)
 
 
+INTRADAY_ENGINE_STALE = 180
+INTRADAY_ENGINE_BEHIND = 300
+
+
+async def _check_intraday_engine() -> None:
+    """In RTH with any managed 1m group: the 1m engine's heartbeat must be
+    fresh, not behind, and not fail-closed. No heartbeat row means the engine
+    was never deployed, which is not an outage."""
+    from app.database import AsyncSessionLocal
+    from app.modules.simledger.cycles import in_rth
+    from app.modules.simledger.models import HeartbeatRecord
+    from app.modules.strategy_groups.models import MANAGED_STATUSES, StrategyGroup
+
+    stale, behind, failed = ("intraday engine stale", "intraday engine behind",
+                             "intraday engine fail-closed")
+    if not in_rth(open_grace_min=5):
+        for check in (stale, behind, failed):
+            _last_alert_at.pop(check, None)
+        return
+
+    async with AsyncSessionLocal() as db:
+        n = (await db.execute(
+            select(func.count()).select_from(StrategyGroup).where(
+                StrategyGroup.status.in_(MANAGED_STATUSES), StrategyGroup.timeframe == "1m")
+        )).scalar_one()
+        beat = (await db.execute(
+            select(HeartbeatRecord).where(HeartbeatRecord.name == "intraday_engine")
+        )).scalar_one_or_none()
+    if n == 0 or beat is None:
+        for check in (stale, behind, failed):
+            _last_alert_at.pop(check, None)
+        return
+    age = time.time() - beat.last_beat_at.timestamp()
+    if age > INTRADAY_ENGINE_STALE:
+        await _alert(stale, f"no intraday_engine heartbeat for {age:.0f}s with {n} managed 1m "
+                            f"group(s) — docker logs cat_intraday_engine")
+    else:
+        _last_alert_at.pop(stale, None)
+    meta = beat.meta or {}
+    lag = meta.get("lag_s") or 0
+    if lag > INTRADAY_ENGINE_BEHIND:
+        await _alert(behind, f"intraday engine is {lag:.0f}s behind the minute "
+                             f"(phase {meta.get('phase')}, cursor {meta.get('cursor')})")
+    else:
+        _last_alert_at.pop(behind, None)
+    reasons = ([f"engine: {meta['fail_closed']}"] if meta.get("fail_closed") else []) + [
+        f"{name}: {g['fail_closed']}" for name, g in sorted((meta.get("groups") or {}).items())
+        if (g or {}).get("fail_closed")]
+    if reasons:
+        await _alert(failed, "intraday engine fail-closed — " + "; ".join(reasons))
+    else:
+        _last_alert_at.pop(failed, None)
+
+
 async def _check_sim_stops() -> None:
     """TOP-severity: every open sim lot must carry a usable stop — a lot without
     one has NO exit protection (the internal analog of 'every position has a
@@ -385,6 +439,7 @@ async def run_watchdog() -> None:
         ("market stream", _check_market_stream),
         ("stream rejected", _check_stream_rejected),
         ("intraday nightly", _check_intraday_nightly),
+        ("intraday engine", _check_intraday_engine),
         ("sim stops", _check_sim_stops),
     )
     while True:
