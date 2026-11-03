@@ -5,7 +5,8 @@ LLM tokens: for every published Recommendation, compute forward returns from
 the trade_date session OPEN to the close of the 1st / 3rd / 5th session after
 it, using the same Parquet daily bars (adjusted on read) the engine itself
 uses. Derived analytics only — reads ``recommendations`` + ``cat-data`` bars,
-writes ``recommendation_outcomes``. NOT scheduled; run manually:
+writes ``recommendation_outcomes``. Scheduled nightly as ``outcomes.backfill``
+(app/tasks/outcome_tasks.py, 04:20 UTC); also runnable by hand:
 
     docker compose exec -T backend python -m app.modules.simledger.outcomes
 
@@ -93,7 +94,7 @@ async def backfill(db, *, bars_fn=qbars.get_bars) -> dict:
     }
     bars_cache: dict[str, pd.DataFrame] = {}
     stats = {"recs": len(recs), "created": 0, "updated": 0,
-             "unchanged": 0, "pending": 0, "no_bars": 0}
+             "unchanged": 0, "pending": 0, "no_bars": 0, "unadjusted": 0}
 
     for rec in recs:
         if rec.symbol not in bars_cache:
@@ -105,6 +106,9 @@ async def backfill(db, *, bars_fn=qbars.get_bars) -> dict:
         daily = bars_cache[rec.symbol]
         if daily.empty:
             stats["no_bars"] += 1
+            continue
+        if daily.attrs.get("unadjusted"):
+            stats["unadjusted"] += 1
             continue
 
         res = forward_outcome(daily, rec.trade_date)

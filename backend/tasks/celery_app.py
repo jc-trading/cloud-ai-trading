@@ -30,6 +30,7 @@ celery_app = Celery(
         "app.tasks.news_tasks",
         "app.tasks.research_tasks",
         "app.tasks.intraday_tasks",
+        "app.tasks.outcome_tasks",
     ],
 )
 
@@ -140,6 +141,9 @@ celery_app.conf.beat_schedule.update({
     },
     "news-evaluate": {"task": "news.evaluate", "schedule": crontab(minute=40, hour=3),
                       "options": {"expires": 3300}},
+    # after eod_correction (01:30) and the last signal_cycle_retry slot (03:30); the main worker is idle then
+    "outcomes-backfill": {"task": "outcomes.backfill", "schedule": crontab(minute=20, hour=4),
+                          "options": {"expires": 3300}},
     # P5b: each slot picks its session from the calendar; a session already done returns at once
     "intraday-nightly": {"task": "intraday.nightly", "schedule": crontab(minute="5,35", hour="2-13"), "options": {"expires": 1500}},
     "research-dispatch": {"task": "research.dispatch", "schedule": 60.0, "options": {"expires": 55}},

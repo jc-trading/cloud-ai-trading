@@ -83,6 +83,8 @@
         </section>
       </div>
 
+      <GroupScorecard v-if="group.timeframe === '1d'" :group-id="id" />
+
       <GroupIntraday v-if="group.timeframe === '1m'" :group-id="id" :group-name="group.name" />
 
       <section class="jd-card">
@@ -189,6 +191,7 @@ import DataTable from '@/components/common/DataTable.vue'
 import Modal from '@/components/common/Modal.vue'
 import GroupBacktests from '@/components/groups/GroupBacktests.vue'
 import GroupIntraday from '@/components/groups/GroupIntraday.vue'
+import GroupScorecard from '@/components/groups/GroupScorecard.vue'
 import { getStrategyGroup, getGroupRuns, setGroupStatus, getGroupScreen } from '@/api/strategyGroups'
 import { useAuthStore } from '@/stores/auth'
 import { useStrategyGroupsStore } from '@/stores/strategyGroups'

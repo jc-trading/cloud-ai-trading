@@ -9,6 +9,8 @@
                                       active / paused / archived
   GET   /strategy-groups/{group_id}/runs?days=&cycle=
                                       that group's per-cycle outcomes
+  GET   /strategy-groups/{group_id}/scorecard
+                                      shortlist outcomes vs SPY on the same dates (1d groups)
   GET   /strategy-groups/{group_id}   one group + its params schema + account block
   GET   /strategy-groups/{group_id}/screen?date=
                                       that group's screener run for one session
@@ -44,7 +46,8 @@ from quant.engine.strategies import (
 )
 
 from app.dependencies import DB, AdminUser, CurrentUser
-from app.modules.simledger.models import AccountSnapshot, SimAccount
+from app.modules.simledger import outcomes_ic, scorecard
+from app.modules.simledger.models import AccountSnapshot, HeartbeatRecord, SimAccount
 from app.modules.simledger.service import SimLedgerService
 from app.modules.strategy_groups.models import (
     GROUP_STATUSES, RUN_CYCLES, StrategyGroup, StrategyGroupRun,
@@ -175,6 +178,23 @@ async def list_group_runs(group_id: UUID, user: CurrentUser, db: DB = None,
     return [{"id": str(r.id), "cycle": r.cycle, "session_date": r.session_date.isoformat(),
              "seq": r.seq, "outcome": r.outcome, "meta": r.meta,
              "created_at": r.created_at.isoformat()} for r in rows]
+
+
+@router.get("/{group_id}/scorecard")
+async def get_group_scorecard(group_id: UUID, user: CurrentUser, db: DB = None):
+    group = await _require_group(db, group_id)
+    if group.timeframe != "1d":
+        raise HTTPException(status_code=409,
+                            detail="1m groups publish no daily recommendations — no scorecard")
+    df, total_recs = await outcomes_ic.load_frame(db, group_id=group.id)
+    baseline = await asyncio.to_thread(scorecard.load_baseline)
+    beat = (await db.execute(select(HeartbeatRecord).where(
+        HeartbeatRecord.name == "outcomes_backfill"))).scalar_one_or_none()
+    result = scorecard.build_scorecard(df, total_recs, baseline)
+    result.update({"group_id": str(group.id), "group_name": group.name,
+                   "backfill": {"last_run_at": beat.last_beat_at.isoformat() if beat else None,
+                                "meta": beat.meta if beat else None}})
+    return outcomes_ic.build_payload(result)
 
 
 @router.get("/{group_id}")

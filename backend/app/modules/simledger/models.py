@@ -211,8 +211,9 @@ class RecommendationOutcome(Base):
 
     Derived analytics ONLY — one row per evaluable recommendation, returns
     anchored at the trade_date session open (what acting at the next open
-    would see). Written solely by ``app.modules.simledger.outcomes`` (manual
-    backfill, idempotent); the trading cycles never touch this table.
+    would see). Written solely by ``app.modules.simledger.outcomes`` (nightly
+    outcomes.backfill task + manual CLI, idempotent); the trading cycles never
+    touch this table.
     """
 
     __tablename__ = "recommendation_outcomes"

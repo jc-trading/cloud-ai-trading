@@ -21,6 +21,7 @@ export const getGroupRuns = (id, { days = 30, cycle = null } = {}) => {
   if (cycle) params.cycle = cycle
   return client.get(`/strategy-groups/${id}/runs`, { params })
 }
+export const getGroupScorecard = (id) => client.get(`/strategy-groups/${id}/scorecard`)
 // ~570 MB per request server-side and no concurrency cap: call only from an explicit click.
 export const getGroupScreen = (id, date = null) =>
   client.get(`/strategy-groups/${id}/screen`, { params: date ? { date } : {}, timeout: 120000 })
