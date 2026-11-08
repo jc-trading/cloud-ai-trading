@@ -3,7 +3,9 @@ news from the stored cursor and ingest it. No LLM in P6a.
 
 The cursor is ``max(published_at)`` of stored Alpaca rows (not heartbeat meta,
 which is overwritten every tick), re-read with an overlap; the fetch is
-oldest-first so a truncated tick resumes where it stopped. Never raises.
+oldest-first so a truncated tick resumes where it stopped. A truncated tick
+continues once more from the re-read cursor, so the overlap re-read can never
+eat the whole page budget during a publisher burst. Never raises.
 """
 
 from __future__ import annotations
@@ -28,6 +30,14 @@ logger = logging.getLogger(__name__)
 NEWS_LOCK_KEY = 7310601
 
 
+async def _alpaca_cursor(db) -> datetime | None:
+    """Newest stored Alpaca ``published_at`` — the poll cursor."""
+    return (await db.execute(
+        select(func.max(NewsItemSource.published_at))
+        .where(NewsItemSource.provider == "alpaca")
+    )).scalar()
+
+
 async def _news_cycle() -> str:
     try:
         now = datetime.now(timezone.utc)
@@ -46,10 +56,7 @@ async def _news_cycle() -> str:
             if not got:
                 return "busy"
             async with CeleryAsyncSessionLocal() as db:
-                last = (await db.execute(
-                    select(func.max(NewsItemSource.published_at))
-                    .where(NewsItemSource.provider == "alpaca")
-                )).scalar()
+                last = await _alpaca_cursor(db)
                 if last is None:
                     start = now - timedelta(hours=settings.NEWS_BACKFILL_HOURS)
                 else:
@@ -57,17 +64,28 @@ async def _news_cycle() -> str:
                 bootstrap_at = (await db.execute(
                     select(func.min(NewsItem.discovered_at)))).scalar() or now
 
-                items, truncated, fetch_error = await asyncio.to_thread(
-                    alpaca_news.fetch, start, now,
-                    max_pages=settings.NEWS_MAX_PAGES_PER_TICK,
-                    timeout=settings.NEWS_HTTP_TIMEOUT_SECONDS)
-                if items:
-                    relevance = await relevance_map(db)
-                    counts = await ingest_alpaca(db, items, bootstrap_at=bootstrap_at,
-                                                 now=now, relevance=relevance)
-                    await db.commit()
-                else:
-                    counts = dict.fromkeys(COUNT_KEYS, 0)
+                async def fetch_and_ingest(since):
+                    """One fetch from ``since`` to ``now``, ingested and committed."""
+                    items, truncated, fetch_error = await asyncio.to_thread(
+                        alpaca_news.fetch, since, now,
+                        max_pages=settings.NEWS_MAX_PAGES_PER_TICK,
+                        timeout=settings.NEWS_HTTP_TIMEOUT_SECONDS)
+                    if items:
+                        relevance = await relevance_map(db)
+                        counts = await ingest_alpaca(db, items, bootstrap_at=bootstrap_at,
+                                                     now=now, relevance=relevance)
+                        await db.commit()
+                    else:
+                        counts = dict.fromkeys(COUNT_KEYS, 0)
+                    return counts, truncated, fetch_error
+
+                counts, truncated, fetch_error = await fetch_and_ingest(start)
+                resumed = False
+                if truncated and fetch_error is None and last is not None:
+                    more, truncated, fetch_error = await fetch_and_ingest(
+                        await _alpaca_cursor(db))
+                    counts = {k: counts[k] + more[k] for k in COUNT_KEYS}
+                    resumed = True
 
                 try:
                     ext = await extract.run_extraction(db, now=now)
@@ -84,7 +102,7 @@ async def _news_cycle() -> str:
 
                 await _beat(db, "news_cycle", **counts, truncated=truncated,
                             fetch_error=fetch_error, bootstrap_at=bootstrap_at.isoformat(),
-                            extract=ext, notified=sent)
+                            extract=ext, notified=sent, resumed_at_cursor=resumed)
                 await db.commit()
         return "ok"
     except Exception:

@@ -277,6 +277,89 @@ async def test_database_rejected_article_does_not_wedge_the_cycle(cycle, monkeyp
     assert await _added(cycle.db, NewsItem) == 2
 
 
+async def _seed(cycle, now) -> list[dict]:
+    """A first tick that stores three items; their newest ``created_at`` is the cursor."""
+    await _start_with_no_news(cycle.db)
+    stored = [_raw(i, now - timedelta(hours=4 - i)) for i in range(1, 4)]
+    cycle.install((stored, False, None))
+    assert await news_tasks._news_cycle() == "ok"
+    return stored
+
+
+@pytest.mark.asyncio
+async def test_saturated_overlap_resumes_from_cursor(cycle):
+    now = datetime.now(timezone.utc)
+    stored = await _seed(cycle, now)
+    cursor = datetime.fromisoformat(stored[-1]["created_at"])
+    newer = [_raw(4, now - timedelta(minutes=30)), _raw(5, now - timedelta(minutes=10))]
+    fake = cycle.install((stored, True, None), (newer, False, None))
+
+    assert await news_tasks._news_cycle() == "ok"
+    assert len(fake.calls) == 2
+    assert fake.calls[1]["start"] == cursor
+    assert fake.calls[1]["end"] == fake.calls[0]["end"]
+    meta = await _meta(cycle.db)
+    assert (meta["fetched"], meta["updated"], meta["new"]) == (5, 3, 2)
+    assert meta["resumed_at_cursor"] is True
+    assert meta["truncated"] is False and meta["fetch_error"] is None
+    newest = (await cycle.db.execute(
+        select(func.max(NewsItemSource.published_at))
+        .where(NewsItemSource.provider == "alpaca"))).scalar()
+    assert newest == datetime.fromisoformat(newer[-1]["created_at"])
+
+
+@pytest.mark.asyncio
+async def test_truncated_tick_with_progress_continues_from_the_new_cursor(cycle):
+    now = datetime.now(timezone.utc)
+    stored = await _seed(cycle, now)
+    fresh = _raw(4, now - timedelta(minutes=10))
+    fake = cycle.install((stored + [fresh], True, None), ([], False, None))
+
+    assert await news_tasks._news_cycle() == "ok"
+    assert len(fake.calls) == 2
+    assert fake.calls[1]["start"] == datetime.fromisoformat(fresh["created_at"])
+    assert fake.calls[1]["end"] == fake.calls[0]["end"]
+    meta = await _meta(cycle.db)
+    assert (meta["new"], meta["resumed_at_cursor"], meta["truncated"]) == (1, True, False)
+
+
+@pytest.mark.asyncio
+async def test_second_pass_fetch_error_is_what_the_beat_reports(cycle):
+    now = datetime.now(timezone.utc)
+    stored = await _seed(cycle, now)
+    fake = cycle.install((stored, True, None), ([], True, "URLError: y"))
+
+    assert await news_tasks._news_cycle() == "ok"
+    assert len(fake.calls) == 2
+    meta = await _meta(cycle.db)
+    assert (meta["fetch_error"], meta["truncated"], meta["resumed_at_cursor"]) == (
+        "URLError: y", True, True)
+    assert (meta["fetched"], meta["updated"], meta["new"]) == (3, 3, 0)
+
+
+@pytest.mark.asyncio
+async def test_saturated_overlap_with_fetch_error_does_not_refetch(cycle):
+    now = datetime.now(timezone.utc)
+    stored = await _seed(cycle, now)
+    fake = cycle.install((stored, True, "URLError: x"))
+
+    assert await news_tasks._news_cycle() == "ok"
+    assert len(fake.calls) == 1
+    meta = await _meta(cycle.db)
+    assert (meta["resumed_at_cursor"], meta["fetch_error"]) == (False, "URLError: x")
+
+
+@pytest.mark.asyncio
+async def test_untruncated_tick_with_nothing_new_does_not_refetch(cycle):
+    now = datetime.now(timezone.utc)
+    stored = await _seed(cycle, now)
+    fake = cycle.install((stored, False, None))
+
+    assert await news_tasks._news_cycle() == "ok"
+    assert len(fake.calls) == 1
+    assert (await _meta(cycle.db))["resumed_at_cursor"] is False
+
+
 @pytest.fixture(autouse=True)
 def _no_real_llm_or_message(monkeypatch):
     async def not_sent(message, *, event, severity):
