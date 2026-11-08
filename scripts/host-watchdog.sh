@@ -8,6 +8,7 @@
 #               → 告警走同一条断网, 一条没发出, 恢复后也没补发。
 # 所以本脚本跑在宿主 (launchd), 不依赖 backend 进程、不依赖容器内网络;
 # Telegram 发不出去时退回 macOS 本地通知 —— 网断了至少屏幕上看得见。
+# 覆盖: Docker daemon · 9 个容器 · PG · backend health · 心跳 (worker/market_stream/news_cycle) · signal_cycle · 宿主磁盘。
 #
 # ⚠ 它救不了的两类 (不要误以为已覆盖):
 #   1. Mac 睡眠 —— launchd StartInterval 在睡眠时不触发, 醒来才补跑一次。
@@ -26,7 +27,8 @@ STATE_DIR="${CAT_WD_STATE_DIR:-runtime}"
 STATE_FILE="$STATE_DIR/host-watchdog.state"
 LOG_FILE="$STATE_DIR/host-watchdog.log"
 COOLDOWN_SEC=3600          # 同一组问题 1 小时内不重复发
-CONTAINERS="cat_postgres cat_redis cat_backend cat_celery_worker cat_celery_beat cat_market_stream"
+MIN_FREE_GB="${CAT_WD_MIN_FREE_GB:-20}"
+CONTAINERS="cat_postgres cat_redis cat_backend cat_celery_worker cat_celery_beat cat_market_stream cat_celery_bulk cat_celery_research cat_intraday_engine"
 
 mkdir -p "$STATE_DIR"
 
@@ -139,7 +141,7 @@ esac
 
 # daemon 都没了, 后面的检查全无意义 —— 但仍要走下面的判定 + 冷却, 否则每 5 分钟发一次
 if (( docker_ok )); then
-  # 2) 六个容器
+  # 2) 九个容器
   for c in $CONTAINERS; do
     st=$(run_to 10 docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null)
     case $? in
@@ -169,7 +171,7 @@ if (( docker_ok )); then
   esac
 
   # 5) 心跳新鲜度 — 直接读 PG, 不经 backend
-  hb=$(sql "select name, round(extract(epoch from (now() - last_beat_at))/60) from heartbeats where name in ('worker','market_stream');")
+  hb=$(sql "select name, round(extract(epoch from (now() - last_beat_at))/60) from heartbeats where name in ('worker','market_stream','news_cycle');")
   rc=$?
   if (( rc == 124 )); then
     add "读 heartbeats 超时 (20s) — PG 可能卡住"
@@ -181,6 +183,7 @@ if (( docker_ok )); then
       case "$name" in
         worker)        (( ${age_min%.*} > 10 )) && add "worker 心跳停了 ${age_min%.*} 分钟" ;;
         market_stream) (( ${age_min%.*} > 30 )) && add "market_stream 心跳停了 ${age_min%.*} 分钟" ;;
+        news_cycle)    (( ${age_min%.*} > 180 )) && add "news_cycle 心跳停了 ${age_min%.*} 分钟 (bulk worker)" ;;
       esac
     done <<< "$hb"
   fi
@@ -201,6 +204,13 @@ if (( docker_ok )); then
     esac
     [[ -n "$sc_fc" ]] && add "上一次 signal_cycle fail-closed: ${sc_fc} (recs=${sc_recs})"
   fi
+fi
+
+# 7) 磁盘 — Docker 挂了也要查
+# why 20 GB: 2× MIN_FREE_DISK_GB, 告警要先于 fail-closed 的下限到达
+free_gb=$(df -g . | awk 'NR==2{print $4}')
+if [[ "$free_gb" =~ ^[0-9]+$ ]] && (( free_gb < MIN_FREE_GB )); then
+  add "磁盘只剩 ${free_gb} GB (< ${MIN_FREE_GB}) — <10 GB 时 universe_sync fail-closed (quant/config.py MIN_FREE_DISK_GB), 2026-11-06 Docker VM 因此两次无响应"
 fi
 
 # --- 判定 + 冷却 -----------------------------------------------------------

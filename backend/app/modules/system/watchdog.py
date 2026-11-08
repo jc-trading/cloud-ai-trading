@@ -15,6 +15,8 @@ signals that cannot lie:
   3. Market data coverage — the realtime 1min writer's heartbeat inside the
      session window, and any file last night's EOD SIP correction could not fix.
   4. Sim-ledger invariants — every open lot must carry a usable stop.
+  5. News ingest — the news.cycle heartbeat, and the age of the newest stored
+     Alpaca article (a green heartbeat over a wedged cursor, 2026-11-05).
 
 Alerts go to Telegram (already wired for signals/orders) with a per-check
 cooldown, and are always logged at ERROR for the container logs.
@@ -404,6 +406,58 @@ async def _check_intraday_engine() -> None:
         _last_alert_at.pop(failed, None)
 
 
+# why 2h: the bulk worker runs concurrency 1 and is shared with universe_sync (up
+# to ~75 min, 2026-11-06 took 48 min), during which news.cycle messages expire
+# unconsumed; 2h clears that plus one 15-min beat period
+NEWS_CYCLE_STALE = 2 * 3600
+# why 12h: the largest natural gap between Alpaca articles over 35 days was ~4h
+# (weekend nights) and the news consumers run nightly
+NEWS_INGEST_STALE = 12 * 3600
+
+
+async def _check_news_cycle() -> None:
+    """news.cycle on the bulk worker: the heartbeat must be fresh and the newest
+    stored Alpaca article must be recent. No heartbeat row, or a disabled feed,
+    is not an outage."""
+    from app.database import AsyncSessionLocal
+    from app.modules.news.models import NewsItemSource
+    from app.modules.simledger.models import HeartbeatRecord
+
+    stale, ingest = "news cycle stale", "news ingest stale"
+    async with AsyncSessionLocal() as db:
+        beat = (await db.execute(
+            select(HeartbeatRecord).where(HeartbeatRecord.name == "news_cycle")
+        )).scalar_one_or_none()
+        newest = (await db.execute(
+            select(func.max(NewsItemSource.published_at))
+            .where(NewsItemSource.provider == "alpaca")
+        )).scalar()
+    meta = (beat.meta if beat is not None else None) or {}
+    if beat is None or meta.get("disabled"):
+        for check in (stale, ingest):
+            _last_alert_at.pop(check, None)
+        return
+    now = time.time()
+    age = now - beat.last_beat_at.timestamp()
+    if age > NEWS_CYCLE_STALE:
+        await _alert(stale, f"no news_cycle heartbeat for {age / 60:.0f}m (limit "
+                            f"{NEWS_CYCLE_STALE // 60}m) — the bulk worker is not consuming "
+                            f"queue news; docker logs cat_celery_bulk")
+    else:
+        _last_alert_at.pop(stale, None)
+    lag = None if newest is None else now - newest.timestamp()
+    if lag is not None and lag > NEWS_INGEST_STALE:
+        await _alert(ingest, f"newest Alpaca article is {lag / 3600:.0f}h old (limit "
+                             f"{NEWS_INGEST_STALE // 3600}h); last tick fetched "
+                             f"{meta.get('fetched')} new {meta.get('new')} truncated "
+                             f"{meta.get('truncated')} resumed_at_cursor "
+                             f"{meta.get('resumed_at_cursor')} fetch_error "
+                             f"{meta.get('fetch_error')} — the 2026-11-05 failure mode: "
+                             f"cursor wedged or feed/key broken; docker logs cat_celery_bulk")
+    else:
+        _last_alert_at.pop(ingest, None)
+
+
 async def _check_sim_stops() -> None:
     """TOP-severity: every open sim lot must carry a usable stop — a lot without
     one has NO exit protection (the internal analog of 'every position has a
@@ -440,6 +494,7 @@ async def run_watchdog() -> None:
         ("stream rejected", _check_stream_rejected),
         ("intraday nightly", _check_intraday_nightly),
         ("intraday engine", _check_intraday_engine),
+        ("news cycle", _check_news_cycle),
         ("sim stops", _check_sim_stops),
     )
     while True:
