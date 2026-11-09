@@ -235,3 +235,23 @@ async def test_worker_is_silent_when_settings_are_legal(stub_db, monkeypatch):
     monkeypatch.setattr("app.tasks.quant_tasks._notify", _notify)
     assert await celery_app_mod.check_master_settings() == []
     assert sent == []
+
+
+def test_sql_echo_is_off_by_default_and_independent_of_debug():
+    """DEBUG=True in .env must not stream every statement into the worker logs.
+
+    The engines are built at import, so the DEBUG=true case runs in a fresh
+    interpreter."""
+    import os
+    import subprocess
+    import sys
+
+    from app.config import Settings
+
+    assert Settings.model_fields["SQL_ECHO"].default is False
+    probe = ("import app.database as d, app.celery_database as c; "
+             "print(d.engine.sync_engine.echo, c.celery_engine.sync_engine.echo)")
+    env = {**os.environ, "DEBUG": "true", "SQL_ECHO": "false"}
+    out = subprocess.run([sys.executable, "-c", probe], env=env,
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["False", "False"]

@@ -406,8 +406,8 @@ async def _main(argv=None) -> None:
     args = _parse_args(argv)
     from app.database import AsyncSessionLocal, engine
 
-    # DEBUG builds the engine with echo=True, which streams every statement to
-    # stdout — where the markdown report goes
+    # SQL_ECHO=True builds the engine with echo on, which streams every statement
+    # to stdout — where the markdown report goes
     engine.sync_engine.echo = False
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
     async with AsyncSessionLocal() as db:

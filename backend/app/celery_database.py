@@ -15,7 +15,7 @@ from app.config import settings
 
 celery_engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.DEBUG,
+    echo=settings.SQL_ECHO,
     poolclass=NullPool,
     pool_pre_ping=True,
 )
