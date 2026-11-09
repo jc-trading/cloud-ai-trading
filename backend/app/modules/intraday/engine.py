@@ -90,6 +90,9 @@ SIP_DEADLINE_BEFORE_OPEN = pd.Timedelta(minutes=30)
 MAX_CATCHUP_SESSIONS = 3
 MAX_MINUTES_PER_TICK = 30
 NOTIFY_QUEUE_MAX = 100
+# why 5: Docker's default stop grace is 10 s (compose sets no stop_grace_period); a longer
+# drain is SIGKILLed mid-send, and the tick in flight needs part of that window.
+NOTIFY_DRAIN_S = 5
 GROUP_RETRY_LIMIT = 3
 
 _MINUTE = pd.Timedelta(minutes=1)
@@ -306,6 +309,7 @@ class IntradayEngine:
             return
         if self._queue.full():
             dropped = self._queue.get_nowait()
+            self._queue.task_done()
             logger.warning("notify queue full — dropped %s", dropped[0])
         self._queue.put_nowait((event, severity, message))
 
@@ -322,6 +326,8 @@ class IntradayEngine:
                 await self._notify(event, severity, {"text": message})
             except Exception:
                 logger.warning("notify %s failed", event, exc_info=True)
+            finally:
+                self._queue.task_done()
 
     def _start_notifier(self) -> None:
         if self._queue is not None and self._notify_task is None:
@@ -352,6 +358,16 @@ class IntradayEngine:
                 except asyncio.TimeoutError:
                     pass
         finally:
+            if self._queue is not None and self._notify_task is not None:
+                if not self._notify_task.done():
+                    try:
+                        await asyncio.wait_for(self._queue.join(), NOTIFY_DRAIN_S)
+                    except asyncio.TimeoutError:
+                        logger.warning("notify queue not drained in %ss — %d queued alert(s) "
+                                       "dropped", NOTIFY_DRAIN_S, self._queue.qsize())
+                elif self._queue.qsize() > 0:
+                    logger.error("notifier task is not running — %d queued alert(s) lost",
+                                 self._queue.qsize())
             if self._notify_task is not None:
                 self._notify_task.cancel()
 
@@ -725,7 +741,17 @@ class IntradayEngine:
         gid = str(rt.group_id)
         async with self._sf() as db:
             row = await db.get(IntradayGroupState, rt.group_id, with_for_update=True)
-            row.fail_closed_reason = reason
+            if row is None:
+                logger.error("%s: intraday_group_state row vanished mid-session — re-inserted",
+                             rt.name)
+                cursor = self.cursors.get(gid)
+                db.add(IntradayGroupState(
+                    group_id=rt.group_id, session_date=self.session,
+                    cursor_ts=cursor.to_pydatetime() if cursor is not None else None,
+                    state_json=state_to_json(self.states[gid]), session_closed_at=None,
+                    fail_closed_reason=reason, minutes_live=0, minutes_catchup=0))
+            else:
+                row.fail_closed_reason = reason
             await db.commit()
         self.fail_closed[gid] = reason
         self._alert_once((self.session, gid, "fail"), "data_fail_closed", "critical",
