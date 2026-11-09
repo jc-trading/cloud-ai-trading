@@ -6,6 +6,7 @@
 #   make test-docker   both suites inside the running compose stack
 #   make venv          (re)create backend/.venv from the pinned lock
 #   make lock          re-freeze backend/requirements.txt off the running image
+#   make test-backend PYTEST_TARGET=tests/test_news_alpaca.py   one file (QUANT_TARGET for quant)
 
 ROOT       := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 PY312      ?= python3.12
@@ -26,20 +27,22 @@ export DATABASE_URL
 export PYTHONPATH
 
 PYTEST_ARGS ?= -q
+PYTEST_TARGET ?= tests
+QUANT_TARGET ?= quant/tests
 
 .PHONY: test test-backend test-quant test-docker venv lock
 
 test: test-backend test-quant
 
 test-backend: $(BACKEND_PY)
-	cd $(ROOT)/backend && $(BACKEND_PY) -m pytest tests $(PYTEST_ARGS)
+	cd $(ROOT)/backend && $(BACKEND_PY) -m pytest $(PYTEST_TARGET) $(PYTEST_ARGS)
 
 test-quant: $(QUANT_PY)
-	cd $(ROOT) && $(QUANT_PY) -m pytest quant/tests $(PYTEST_ARGS)
+	cd $(ROOT) && $(QUANT_PY) -m pytest $(QUANT_TARGET) $(PYTEST_ARGS)
 
 test-docker:
-	docker compose exec -T backend python -m pytest tests $(PYTEST_ARGS)
-	docker compose exec -T backend python -m pytest quant/tests $(PYTEST_ARGS)
+	docker compose exec -T backend python -m pytest $(PYTEST_TARGET) $(PYTEST_ARGS)
+	docker compose exec -T backend python -m pytest $(QUANT_TARGET) $(PYTEST_ARGS)
 
 venv:
 	$(PY312) -m venv $(ROOT)/backend/.venv

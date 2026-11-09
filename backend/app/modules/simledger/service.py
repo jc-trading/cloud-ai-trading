@@ -195,12 +195,9 @@ class SimLedgerService:
                                     else datetime.now(timezone.utc)))
         db.add(order)
         await db.flush()
-        if filled_at is not None:
-            db.add(SimFill(order_id=order.id, price=_dec(price),
-                           raw_price=_dec(raw_price), qty=_dec(qty), filled_at=filled_at))
-        else:
-            db.add(SimFill(order_id=order.id, price=_dec(price),
-                           raw_price=_dec(raw_price), qty=_dec(qty)))
+        fill = {"filled_at": filled_at} if filled_at is not None else {}
+        db.add(SimFill(order_id=order.id, price=_dec(price),
+                       raw_price=_dec(raw_price), qty=_dec(qty), **fill))
         account.cash = _dec(float(account.cash) - cost)
         return order
 
@@ -230,12 +227,9 @@ class SimLedgerService:
                                     else datetime.now(timezone.utc)))
         db.add(order)
         await db.flush()
-        if filled_at is not None:
-            db.add(SimFill(order_id=order.id, price=_dec(price),
-                           raw_price=_dec(raw_price), qty=_dec(qty), filled_at=filled_at))
-        else:
-            db.add(SimFill(order_id=order.id, price=_dec(price),
-                           raw_price=_dec(raw_price), qty=_dec(qty)))
+        fill = {"filled_at": filled_at} if filled_at is not None else {}
+        db.add(SimFill(order_id=order.id, price=_dec(price),
+                       raw_price=_dec(raw_price), qty=_dec(qty), **fill))
         account.cash = _dec(float(account.cash) + qty * price)
         position.status = "closed"
         position.close_reason = reason

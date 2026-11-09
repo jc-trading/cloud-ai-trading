@@ -418,3 +418,8 @@ async def test_disabled_runs_neither_extraction_nor_notify(cycle, monkeypatch):
     monkeypatch.setattr(news_tasks.settings, "NEWS_ENABLED", False)
     assert await news_tasks._news_cycle() == "disabled"
     assert events == [] and fetch.calls == []
+
+
+def test_time_limits_cover_two_fetch_passes():
+    assert news_tasks.news_cycle.soft_time_limit == 1200
+    assert news_tasks.news_cycle.time_limit == 1260

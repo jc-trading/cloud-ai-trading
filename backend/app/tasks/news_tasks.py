@@ -110,7 +110,9 @@ async def _news_cycle() -> str:
         return "error"
 
 
-@shared_task(name="news.cycle", soft_time_limit=600, time_limit=660)
+# why 1200: a tick can run two fetch passes (~2 x 20 pages x 26 s worst case);
+# the beat entry's expires=840 keeps queued ticks from piling up behind a long one.
+@shared_task(name="news.cycle", soft_time_limit=1200, time_limit=1260)
 def news_cycle():
     return _run_async(_news_cycle())
 
