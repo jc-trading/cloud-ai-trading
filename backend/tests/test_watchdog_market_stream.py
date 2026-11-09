@@ -59,7 +59,7 @@ class _FakeSession:
 def alerts(monkeypatch):
     captured: list[tuple[str, str]] = []
 
-    async def _alert(check, message):
+    async def _alert(check, message, **_kw):
         captured.append((check, message))
 
     monkeypatch.setattr(watchdog, "_alert", _alert)
@@ -129,8 +129,16 @@ async def test_uncorrected_files_raise_one_summary(monkeypatch, alerts):
     _wire(monkeypatch, IN_SESSION, beat_age_s=60,
           bad_rows=[("AAPL", "stale", "alpaca:sip"),
                     ("MSFT", "partial", "alpaca:sip")])
+    fake, cooldowns = watchdog._alert, []
+
+    async def _spy(check, message, **kw):
+        cooldowns.append(kw.get("cooldown"))
+        await fake(check, message, **kw)
+
+    monkeypatch.setattr(watchdog, "_alert", _spy)
     await watchdog._check_market_stream()
     assert [c for c, _ in alerts] == ["eod correction incomplete"]
+    assert cooldowns == [24 * 3600]
     message = alerts[0][1]
     assert "2026-09-04" in message
     assert "AAPL (stale)" in message and "MSFT (partial)" in message

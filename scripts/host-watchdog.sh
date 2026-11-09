@@ -219,7 +219,7 @@ if [[ "${1:-}" == "--test" ]]; then
   exit 0
 fi
 
-prev_sig=$(cut -d' ' -f2- "$STATE_FILE" 2>/dev/null || echo "")
+prev_sig=$(cut -d' ' -f2- "$STATE_FILE" 2>/dev/null | sed -E 's/[0-9]+/N/g' || echo "")
 prev_ts=$(cut -d' ' -f1 "$STATE_FILE" 2>/dev/null || echo 0)
 now_ts=$(date +%s)
 
@@ -235,7 +235,8 @@ if (( ${#issues[@]} == 0 )); then
   exit 0
 fi
 
-sig=$(printf '%s;' "${issues[@]}")
+# why: 问题文案带实时数字 (分钟数 / GB), 不归一化则签名每轮都变, 冷却永不生效
+sig=$(printf '%s;' "${issues[@]}" | sed -E 's/[0-9]+/N/g')
 body=$(printf '• %s\n' "${issues[@]}")
 msg="🚨 CAT host-watchdog ($(date '+%F %H:%M'))
 ${body}"

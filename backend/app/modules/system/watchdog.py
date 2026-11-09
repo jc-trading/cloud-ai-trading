@@ -42,7 +42,7 @@ ALERT_COOLDOWN_SECONDS = 6 * 3600  # per-check re-alert throttle
 _last_alert_at: dict[str, float] = {}
 
 
-async def _alert(check: str, message: str) -> None:
+async def _alert(check: str, message: str, *, cooldown: float = ALERT_COOLDOWN_SECONDS) -> None:
     """Log the problem and Telegram it, at most once per cooldown per check.
 
     The cooldown is stamped only after a send that actually succeeded — the old
@@ -51,7 +51,7 @@ async def _alert(check: str, message: str) -> None:
     logger.error("WATCHDOG %s: %s", check, message)
     now = time.monotonic()
     last = _last_alert_at.get(check)
-    if last is not None and now - last < ALERT_COOLDOWN_SECONDS:
+    if last is not None and now - last < cooldown:
         return
     try:
         # Plain text (no parse_mode): alert bodies carry task names like
@@ -186,6 +186,9 @@ async def _check_quant_heartbeats() -> None:
 # minutes of silence during the session is a real outage, not a redeploy.
 MARKET_STREAM_STALE = 3 * 60
 EOD_CORRECTION_GRACE = 3600      # slack after the scheduled 01:30 UTC run
+# why 24h: the eod task already notifies this symbol list at 01:30Z and partial
+# rows are retried next session, so a re-alert only helps if still broken a day later.
+EOD_INCOMPLETE_COOLDOWN = 24 * 3600
 
 
 async def _check_market_stream() -> None:
@@ -272,6 +275,7 @@ async def _check_market_stream() -> None:
                         for sym, status, prov in bad[:10])
             + ". Re-run: docker compose exec market-stream python -m "
             f"quant.data.eod_correction --date {corrected_day}",
+            cooldown=EOD_INCOMPLETE_COOLDOWN,
         )
     else:
         _last_alert_at.pop("eod correction incomplete", None)

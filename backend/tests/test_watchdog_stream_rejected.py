@@ -50,7 +50,7 @@ class _FakeSession:
 def alerts(monkeypatch):
     captured: list[tuple[str, str]] = []
 
-    async def _alert(check, message):
+    async def _alert(check, message, **_kw):
         captured.append((check, message))
 
     monkeypatch.setattr(watchdog, "_alert", _alert)

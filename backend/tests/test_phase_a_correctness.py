@@ -346,6 +346,28 @@ async def test_successful_send_suppresses_the_next_alert(alert_chain):
     assert len(alert_chain.sends) == 1
 
 
+@pytest.mark.asyncio
+async def test_zero_cooldown_sends_every_alert(alert_chain):
+    alert_chain.outcomes.extend([True, True])
+    await watchdog._alert("check", "body", cooldown=0)
+    await watchdog._alert("check", "body", cooldown=0)
+    assert len(alert_chain.sends) == 2
+
+
+@pytest.mark.asyncio
+async def test_short_cooldown_expires_where_the_default_would_not(alert_chain, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(watchdog, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    alert_chain.outcomes.extend([True, True, True])
+    await watchdog._alert("check", "body", cooldown=1)
+    clock[0] += 2
+    await watchdog._alert("check", "body", cooldown=1)
+    assert len(alert_chain.sends) == 2
+    clock[0] += 2
+    await watchdog._alert("check", "body")
+    assert len(alert_chain.sends) == 2
+
+
 class _HeartbeatSession:
     def __init__(self, rows):
         self._rows = rows
