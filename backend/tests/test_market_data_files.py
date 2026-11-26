@@ -1,6 +1,6 @@
 """ORM checks for the migration-016 market registry tables.
 
-Runs against the live PostgreSQL of the compose stack (same DATABASE_URL_SYNC
+Runs against postgres-test on 127.0.0.1:5434 (same DATABASE_URL_SYNC
 alembic uses) because the constraints under test are server-side. Every write
 stays inside a transaction that is rolled back, so the tables are left exactly
 as they were; skipped when no PG is reachable.

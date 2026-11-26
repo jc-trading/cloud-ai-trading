@@ -1,7 +1,7 @@
 """GET/POST/DELETE /api/v1/market/stream-symbols — the runtime subscription set.
 
-Runs against the live PostgreSQL of the compose stack (the same one alembic and
-market-stream read) because the point of the table is that it is operational
+Runs against a real PostgreSQL (postgres-test on 127.0.0.1:5434, the schema
+alembic builds) because the point of the table is that it is operational
 config, not a fixture. Every row it touches carries the ZZTEST prefix and is
 deleted afterwards; skipped when no PG is reachable.
 """

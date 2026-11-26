@@ -200,8 +200,8 @@ def test_explanations_read_only_their_group():
 def _no_pg(reason):
     if os.environ.get("CAT_NO_PG") == "1":
         pytest.skip(reason)
-    pytest.fail(f"{reason} — run `make test-backend` (it exports the URL from "
-                ".env), or set CAT_NO_PG=1 to acknowledge the gap")
+    pytest.fail(f"{reason} — run `make test-backend` (it starts postgres-test on "
+                "127.0.0.1:5434 and exports its URL), or set CAT_NO_PG=1 to acknowledge the gap")
 
 
 @pytest.fixture()

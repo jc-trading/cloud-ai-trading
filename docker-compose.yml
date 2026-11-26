@@ -22,6 +22,30 @@ services:
       - cat_network
     restart: unless-stopped
 
+  # PostgreSQL for backend tests only (`make test-db`). Profile `test`: a plain
+  # `docker compose up -d` never starts it. Throwaway credentials, loopback
+  # only, data on tmpfs — every container start is an empty cluster.
+  postgres-test:
+    container_name: cat_postgres_test
+    image: postgres:16-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5434:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      # TCP, not the socket: the entrypoint's init-time server is socket-only,
+      # so a socket probe reports healthy before the real server is up
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      - cat_network
+
   # Redis Cache & Celery Broker
   redis:
     container_name: cat_redis

@@ -32,7 +32,7 @@ docker compose exec -T backend python -c \
   "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"
 docker compose logs -f celery-worker               # 引擎跑没跑
 docker compose logs -f market-stream               # 实时 1min bar 写入
-docker compose down                                # 停掉整套（数据保留）
+docker compose --profile test down                 # 停掉整套（含测试库；数据保留）
 ```
 
 主机端口被本机原生服务占用，所以 compose 改发布：**PostgreSQL 5433** · **Redis 6380** ·
@@ -80,10 +80,11 @@ cloud-ai-trading/
 ## 🧪 测试
 
 ```bash
-make test            # backend + quant，跑在 host venv 上
-make test-backend
+make test            # backend + quant，跑在 host venv 上（quant 半边仍连 live 库）
+make test-backend    # 跑在测试专用 postgres-test（127.0.0.1:5434，每次重建），不碰 live 库
+docker compose stop postgres-test   # 只停测试库（make test-db 会再起；整套 down 要加 --profile test）
 make test-quant
-make test-docker     # 跑在容器里
+make test-docker     # 跑在容器里，连 live 库；e17/e18 等按设计会红，不作验收标准
 make lock            # requirements.in 改动后重新冻结 requirements.txt
 ```
 
