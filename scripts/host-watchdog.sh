@@ -9,6 +9,9 @@
 # 所以本脚本跑在宿主 (launchd), 不依赖 backend 进程、不依赖容器内网络;
 # Telegram 发不出去时退回 macOS 本地通知 —— 网断了至少屏幕上看得见。
 # 覆盖: Docker daemon · 9 个容器 · PG · backend health · 心跳 (worker/market_stream/news_cycle) · signal_cycle · 宿主磁盘。
+# 自愈: Docker 在但 9 个容器全是 exited (2026-11-22 重启后 unless-stopped 没拉起, 停摆 10.5h)
+#   → 自动 `docker compose start`, 1 小时至多一次 ($STATE_DIR/host-watchdog.autostart 记上次时间)。
+#   有 $STATE_DIR/host-watchdog.no-autostart (night-watch.sh stop 留下, start 移除) → 不拉起, 只告警。
 #
 # ⚠ 它救不了的两类 (不要误以为已覆盖):
 #   1. Mac 睡眠 —— launchd StartInterval 在睡眠时不触发, 醒来才补跑一次。
@@ -26,7 +29,10 @@ DC="docker compose"
 STATE_DIR="${CAT_WD_STATE_DIR:-runtime}"
 STATE_FILE="$STATE_DIR/host-watchdog.state"
 LOG_FILE="$STATE_DIR/host-watchdog.log"
+AUTOSTART_FILE="$STATE_DIR/host-watchdog.autostart"
+NO_AUTOSTART_FILE="$STATE_DIR/host-watchdog.no-autostart"
 COOLDOWN_SEC=3600          # 同一组问题 1 小时内不重复发
+AUTOSTART_GAP_SEC=3600     # 自动拉起 1 小时至多一次
 MIN_FREE_GB="${CAT_WD_MIN_FREE_GB:-20}"
 CONTAINERS="cat_postgres cat_redis cat_backend cat_celery_worker cat_celery_beat cat_market_stream cat_celery_bulk cat_celery_research cat_intraday_engine"
 
@@ -142,6 +148,7 @@ esac
 # daemon 都没了, 后面的检查全无意义 —— 但仍要走下面的判定 + 冷却, 否则每 5 分钟发一次
 if (( docker_ok )); then
   # 2) 九个容器
+  all_exited=1
   for c in $CONTAINERS; do
     st=$(run_to 10 docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null)
     case $? in
@@ -149,8 +156,38 @@ if (( docker_ok )); then
       124) st="查询超时 10s" ;;
       *)   st="missing" ;;
     esac
+    [[ "$st" == "exited" ]] || all_exited=0
     [[ "$st" == "running" ]] || add "容器 $c = $st"
   done
+
+  # 2b) 全停 → 自动拉起。用 start 不用 up: up 会按漂移过的 compose 文件重建容器
+  if (( all_exited )); then
+    if [[ -e "$NO_AUTOSTART_FILE" ]]; then
+      add "容器全停且有 no-autostart 标记（night-watch stop）— 不自动拉起"
+    elif [[ "${1:-}" != "--dry" && "${1:-}" != "--test" ]]; then
+      as_last=$(cat "$AUTOSTART_FILE" 2>/dev/null)
+      [[ "$as_last" =~ ^[0-9]+$ ]] || as_last=0
+      as_now=$(date +%s)
+      (( as_last > as_now )) && as_last=0
+      if (( as_now - as_last >= AUTOSTART_GAP_SEC )); then
+        echo "$as_now" > "$AUTOSTART_FILE"
+        run_to 120 $DC start >/dev/null 2>&1
+        rc=$?
+        log "AUTOSTART rc=$rc"
+        case $rc in
+          0)   notify "♻️ CAT host-watchdog: 9 个容器全是 exited，已自动 docker compose start (rc=0)。下一轮 (5 分钟后) 验证。" ;;
+          124) notify "🚨 CAT host-watchdog: 9 个容器全是 exited，自动 docker compose start 超时 (120s, rc=124)。1 小时内不再自动尝试。
+$(printf '• %s\n' "${issues[@]}")" ;;
+          *)   notify "🚨 CAT host-watchdog: 9 个容器全是 exited，自动 docker compose start 失败 (rc=$rc)。1 小时内不再自动尝试。
+$(printf '• %s\n' "${issues[@]}")" ;;
+        esac
+        # why: 服务还在启动, 本轮跳过 PG/health/心跳; 记下签名, 下一轮健康时发「恢复」、同样问题走冷却
+        sig=$(printf '%s;' "${issues[@]}" | sed -E 's/[0-9]+/N/g')
+        echo "$as_now $sig" > "$STATE_FILE"
+        exit 1
+      fi
+    fi
+  fi
 
   # 3) PG 可连
   run_to 20 $DC exec -T postgres pg_isready -q >/dev/null 2>&1

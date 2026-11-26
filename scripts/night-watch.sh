@@ -113,6 +113,7 @@ case "${1:-}" in
   start)
     echo "== 深夜股票检测 · start =="
     start_caffeinate
+    rm -f runtime/host-watchdog.no-autostart
     $DC up -d
     wait_healthy
     echo
@@ -126,6 +127,11 @@ case "${1:-}" in
   stop)
     echo "== 深夜股票检测 · stop =="
     stop_caffeinate            # first: even if docker is already down,
+    if mkdir -p runtime && touch runtime/host-watchdog.no-autostart; then
+      echo "· host-watchdog 不会自动拉起容器, 直到 '$0 start'"
+    else
+      echo "· ⚠ 写不进 no-autostart 标记，host-watchdog 可能会自动拉起"
+    fi
     $DC stop || true           # the Mac must not stay awake forever
     echo "· containers stopped (data volumes kept)"
     ;;
