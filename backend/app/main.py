@@ -123,6 +123,7 @@ app = FastAPI(
     description="Quantitative US-equity paper-trading platform (simledger + quant engine)",
     docs_url="/api/docs" if settings.DEBUG else None,
     redoc_url="/api/redoc" if settings.DEBUG else None,
+    openapi_url="/openapi.json" if settings.DEBUG else None,
     lifespan=lifespan,
 )
 

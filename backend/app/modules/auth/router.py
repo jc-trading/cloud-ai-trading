@@ -2,10 +2,11 @@
 Authentication API routes.
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.core.middleware import limiter
 from app.database import get_db
 from app.dependencies import CurrentUser, AdminUser, DB
 from app.modules.auth.schemas import (
@@ -38,7 +39,8 @@ async def register(data: UserRegister, db: DB):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(data: UserLogin, db: DB):
+@limiter.limit("5/minute")
+async def login(request: Request, data: UserLogin, db: DB):
     """Login with email and password."""
     user = await AuthService.authenticate(db, data.email, data.password)
     tokens = AuthService.generate_tokens(user)
