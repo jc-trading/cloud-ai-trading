@@ -1,14 +1,17 @@
 """P8 WU-A market.overnight_collect: idle outside the night (no DB, no files),
 the stream's subscriptions as the symbol list with the night's last list as the
 fallback, the heartbeat fields, one delivered alert per night for an auth /
-feed refusal and for a night with no symbols, the soft time limit, an orphaned
-tick keeping the night busy, and the beat wiring (default queue, expires 55).
+feed refusal and for a night with no symbols, last_ok_at across tick outcomes
+and nights, the soft time limit and its timeout beat, an orphaned tick keeping
+the night busy, and the beat wiring (default queue, expires 55).
 Fake Alpaca client and notify; the heartbeat lives in the rolled-back PG
 session; files go to tmp_path."""
 
 import asyncio
+import fcntl
 import json
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -121,7 +124,7 @@ async def test_symbols_come_from_the_stream_subscriptions(pg_session_rollback, t
     meta = await _meta(db)
     assert meta == {"night": "2026-12-15", "polls_ok": 2, "polls_err": 0, "quote_rows": 3,
                     "bar_rows": 0, "symbols_n": 3, "last_error": None, "alerted": None,
-                    "alerted_nosym": None}
+                    "alerted_nosym": None, "last_ok_at": NIGHT_1.isoformat()}
     assert (tmp_path / "2026-12-15" / "quotes.parquet").exists()
 
 
@@ -224,6 +227,150 @@ async def test_an_orphaned_tick_keeps_the_night_busy(pg_session_rollback, tmp_pa
     assert meta["last_error"] is None and meta["polls_ok"] == ok_meta["polls_ok"] + 2
 
 
+@contextmanager
+def _busy(tmp_path, night):
+    folder = tmp_path / night
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".lock", "w") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+class QuoteFails(FakeClient):
+    def get_stock_latest_quote(self, req):
+        self.quote_reqs.append(req)
+        raise RuntimeError("quote down")
+
+
+class QuoteRefused(FakeClient):
+    def get_stock_latest_quote(self, req):
+        self.quote_reqs.append(req)
+        raise Forbidden("forbidden")
+
+
+@pytest.fixture
+def no_retry_wait(monkeypatch):
+    from quant.data import overnight
+
+    monkeypatch.setattr(overnight, "RETRY_WAITS_S", (0.0, 0.0))
+
+
+@pytest.mark.asyncio
+async def test_last_ok_at_is_the_last_tick_with_a_successful_request(pg_session_rollback,
+                                                                     tmp_path, no_retry_wait):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    assert await _run(db, NIGHT_1, QuoteFails(), tmp_path) == "ok"
+    meta = await _meta(db)
+    assert meta["polls_ok"] == 1 and meta["polls_err"] == 1
+    assert meta["last_ok_at"] == NIGHT_1.isoformat()
+    assert await _run(db, NIGHT_1B, FakeClient(), tmp_path) == "ok"
+    assert (await _meta(db))["last_ok_at"] == NIGHT_1B.isoformat()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [FakeClient(error=RuntimeError("down")),
+                                    FakeClient(error=Forbidden("forbidden"))],
+                         ids=["error", "fatal"])
+async def test_a_tick_without_a_success_keeps_last_ok_at(pg_session_rollback, tmp_path,
+                                                         no_retry_wait, client):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    assert await _run(db, NIGHT_1, FakeClient(), tmp_path) == "ok"
+    await _run(db, NIGHT_1B, client, tmp_path)
+    meta = await _meta(db)
+    assert meta["polls_err"] == 1 and meta["last_ok_at"] == NIGHT_1.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_tick_does_not_count_its_other_success(pg_session_rollback, tmp_path):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    assert await _run(db, NIGHT_1, QuoteRefused(), tmp_path) == "fatal"
+    meta = await _meta(db)
+    assert meta["polls_ok"] == 1 and meta["last_ok_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_busy_tick_keeps_last_ok_at(pg_session_rollback, tmp_path):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    assert await _run(db, NIGHT_1, FakeClient(), tmp_path) == "ok"
+    state_path = tmp_path / "2026-12-15" / "state.json"
+    state = json.loads(state_path.read_text())
+    state_path.write_text(json.dumps({**state, "polls_ok": state["polls_ok"] + 1}))
+    with _busy(tmp_path, "2026-12-15"):
+        assert await _run(db, NIGHT_1B, FakeClient(), tmp_path) == "busy"
+    meta = await _meta(db)
+    assert meta["last_error"] == "busy" and meta["last_ok_at"] == NIGHT_1.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_no_symbols_tick_writes_its_beat_and_keeps_the_nights_fields(
+        pg_session_rollback, tmp_path):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    notify = FakeNotify()
+    assert await _run(db, NIGHT_1, FakeClient(), tmp_path, notify) == "ok"
+    assert await _run(db, NIGHT_1B, FakeClient(error=Forbidden("forbidden")), tmp_path,
+                      notify) == "fatal"
+    await _stream(db, None)
+    later = NIGHT_1B + timedelta(minutes=1)
+    assert await _run(db, later, FakeClient(), tmp_path / "empty", notify) == "no symbols"
+    assert len(notify.calls) == 2 and "night 2026-12-15" in notify.calls[1][0]
+    assert await _meta(db) == {"night": "2026-12-15", "symbols_n": 0, "last_error": "no symbols",
+                               "alerted": "2026-12-15", "alerted_nosym": "2026-12-15",
+                               "last_ok_at": NIGHT_1.isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_a_new_night_resets_last_ok_at(pg_session_rollback, tmp_path, no_retry_wait):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    assert await _run(db, NIGHT_1, FakeClient(), tmp_path) == "ok"
+    await _run(db, NIGHT_2, FakeClient(error=RuntimeError("down")), tmp_path)
+    meta = await _meta(db)
+    assert meta["night"] == "2026-12-16" and meta["last_ok_at"] is None
+    await _stream(db, None)
+    assert await _run(db, NIGHT_2, FakeClient(), tmp_path / "empty") == "no symbols"
+    assert await _run(db, NIGHT_2, FakeClient(), tmp_path) == "ok"
+    assert (await _meta(db))["last_ok_at"] == NIGHT_2.isoformat()
+    await _run(db, NIGHT_2 + timedelta(days=1), FakeClient(), tmp_path / "empty")
+    meta = await _meta(db)
+    assert meta["night"] == "2026-12-17" and meta["last_ok_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_beat_keeps_the_nights_meta(pg_session_rollback, tmp_path):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    assert await _run(db, NIGHT_1, FakeClient(), tmp_path) == "ok"
+    ok_meta = await _meta(db)
+    await overnight_tasks.record_timeout(db, now=NIGHT_1B)
+    assert await _meta(db) == {**ok_meta, "last_error": "timeout"}
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_beat_on_a_new_night_keeps_only_the_alert_flags(pg_session_rollback,
+                                                                       tmp_path):
+    db = pg_session_rollback
+    await _stream(db, ["AAPL"])
+    await _run(db, NIGHT_1, FakeClient(error=Forbidden("forbidden")), tmp_path)
+    await _beat(db, overnight_tasks.BEAT_NAME, **{**await _meta(db), "last_ok_at": "x",
+                                                  "alerted_nosym": "2026-12-15"})
+    await overnight_tasks.record_timeout(db, now=NIGHT_2)
+    assert await _meta(db) == {"night": "2026-12-16", "last_error": "timeout",
+                               "last_ok_at": None, "alerted": "2026-12-15",
+                               "alerted_nosym": "2026-12-15"}
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_outside_the_night_writes_nothing(pg_session_rollback):
+    db = pg_session_rollback
+    await overnight_tasks.record_timeout(db, now=NOON)
+    assert await _meta(db) is None
+
+
 @pytest.mark.asyncio
 async def test_403_alerts_once_per_night(pg_session_rollback, tmp_path):
     db = pg_session_rollback
@@ -253,20 +400,52 @@ async def test_a_crash_is_logged_not_raised(monkeypatch):
     assert await overnight_tasks._overnight_collect() == "error"
 
 
-def test_a_soft_time_limit_outside_the_coroutine_returns_timeout(monkeypatch):
-    def interrupted(coro):
+@pytest.fixture
+def recorded(monkeypatch):
+    calls: list = []
+
+    async def record(db, *, now):
+        calls.append(now)
+
+    monkeypatch.setattr(overnight_tasks, "record_timeout", record)
+    return calls
+
+
+def test_a_soft_time_limit_outside_the_coroutine_returns_timeout(monkeypatch, recorded):
+    real = overnight_tasks._run_async
+    ticks: list = []
+
+    def interrupted_once(coro):
+        if ticks:
+            return real(coro)
+        ticks.append(coro)
         coro.close()
         raise SoftTimeLimitExceeded()
 
-    monkeypatch.setattr(overnight_tasks, "_run_async", interrupted)
+    monkeypatch.setattr(overnight_tasks, "_run_async", interrupted_once)
     assert overnight_tasks.overnight_collect() == "timeout"
+    (now,) = recorded
+    assert now.tzinfo is not None
 
 
-def test_a_soft_time_limit_inside_the_coroutine_returns_timeout(monkeypatch):
+def test_a_soft_time_limit_inside_the_coroutine_returns_timeout(monkeypatch, recorded):
     async def interrupted(*a, **kw):
         raise SoftTimeLimitExceeded()
 
     monkeypatch.setattr(overnight_tasks, "run_collect", interrupted)
+    assert overnight_tasks.overnight_collect() == "timeout"
+    assert len(recorded) == 1
+
+
+def test_a_failed_timeout_beat_still_returns_timeout(monkeypatch):
+    async def interrupted(*a, **kw):
+        raise SoftTimeLimitExceeded()
+
+    async def broken(db, *, now):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(overnight_tasks, "run_collect", interrupted)
+    monkeypatch.setattr(overnight_tasks, "record_timeout", broken)
     assert overnight_tasks.overnight_collect() == "timeout"
 
 

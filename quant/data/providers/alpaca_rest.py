@@ -33,6 +33,9 @@ _DAILY_CLOSE_OFFSET = pd.Timedelta(hours=16, minutes=20)
 _ALPACA_UNIT: dict[str, str] = {"daily": "1Day", "1hour": "1Hour", "1min": "1Min"}
 _INTRADAY_MINUTES: dict[str, int] = {"1hour": 60, "1min": 1}
 
+# (connect, read) seconds per HTTP request; alpaca-py sets none, so a stalled socket hangs forever
+_HTTP_TIMEOUT_S = (10, 30)
+
 
 @lru_cache(maxsize=1)
 def _keys() -> tuple[str, str]:
@@ -51,7 +54,28 @@ def _client():
     from alpaca.data.historical import StockHistoricalDataClient
 
     key, sec = _keys()
-    return StockHistoricalDataClient(key, sec)
+    return _with_timeout(StockHistoricalDataClient(key, sec))
+
+
+def _with_timeout(client, timeout=_HTTP_TIMEOUT_S):
+    """Default every request of the client's private requests Session to
+    ``timeout`` (a caller's own timeout wins). alpaca-py exposes no timeout
+    option, so a client without that Session refuses to build rather than
+    silently running unbounded."""
+    from requests import Session
+
+    session = getattr(client, "_session", None)
+    if not isinstance(session, Session):
+        raise RuntimeError(f"{type(client).__name__} has no requests Session at _session "
+                           "— cannot bound its HTTP requests")
+    request = session.request
+
+    def bounded(method, url, *args, **kwargs):
+        kwargs.setdefault("timeout", timeout)
+        return request(method, url, *args, **kwargs)
+
+    session.request = bounded
+    return client
 
 
 def _timeframe(unit: str):

@@ -462,6 +462,48 @@ async def _check_news_cycle() -> None:
         _last_alert_at.pop(ingest, None)
 
 
+OVERNIGHT_STALE = 30 * 60
+
+
+async def _check_overnight_collect() -> None:
+    """Inside an overnight quote window (20:00-04:00 ET) that opened 30 minutes
+    ago or more, the overnight_collect heartbeat must belong to this night and
+    report a successful tick (last_ok_at) within 30 minutes. Known gap: a stall
+    in the 04:00-05:00 ET bar tail is not reported."""
+    from app.database import AsyncSessionLocal
+    from app.modules.simledger.models import HeartbeatRecord
+    from quant.data import overnight
+
+    check = "overnight collect stale"
+    now = time.time()
+    night = overnight.overnight_trade_date(datetime.fromtimestamp(now, timezone.utc))
+    if night is None or now - overnight.night_bounds(night)[0].timestamp() < OVERNIGHT_STALE:
+        _last_alert_at.pop(check, None)
+        return
+
+    async with AsyncSessionLocal() as db:
+        beat = (await db.execute(
+            select(HeartbeatRecord).where(HeartbeatRecord.name == "overnight_collect")
+        )).scalar_one_or_none()
+    meta = (beat.meta if beat is not None else None) or {}
+    last_ok = meta.get("last_ok_at")
+    age = None if last_ok is None else now - datetime.fromisoformat(last_ok).timestamp()
+    if beat is None:
+        reason = "heartbeat missing"
+    elif meta.get("night") != night.isoformat():
+        reason = f"heartbeat is for night {meta.get('night')}"
+    elif age is None:
+        reason = "no successful tick yet"
+    elif age > OVERNIGHT_STALE:
+        reason = f"last successful tick {age / 60:.0f}m ago"
+    else:
+        _last_alert_at.pop(check, None)
+        return
+    await _alert(check, f"night {night}: {reason} (limit {OVERNIGHT_STALE // 60}m, last_error "
+                        f"{meta.get('last_error')}) — overnight quotes/bars are not being "
+                        f"collected; docker logs cat_celery_worker")
+
+
 async def _check_sim_stops() -> None:
     """TOP-severity: every open sim lot must carry a usable stop — a lot without
     one has NO exit protection (the internal analog of 'every position has a
@@ -499,6 +541,7 @@ async def run_watchdog() -> None:
         ("intraday nightly", _check_intraday_nightly),
         ("intraday engine", _check_intraday_engine),
         ("news cycle", _check_news_cycle),
+        ("overnight collect", _check_overnight_collect),
         ("sim stops", _check_sim_stops),
     )
     while True:
