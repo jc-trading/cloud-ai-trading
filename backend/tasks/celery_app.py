@@ -31,6 +31,7 @@ celery_app = Celery(
         "app.tasks.research_tasks",
         "app.tasks.intraday_tasks",
         "app.tasks.outcome_tasks",
+        "app.tasks.overnight_tasks",
     ],
 )
 
@@ -147,6 +148,9 @@ celery_app.conf.beat_schedule.update({
     # P5b: each slot picks its session from the calendar; a session already done returns at once
     "intraday-nightly": {"task": "intraday.nightly", "schedule": crontab(minute="5,35", hour="2-13"), "options": {"expires": 1500}},
     "research-dispatch": {"task": "research.dispatch", "schedule": 60.0, "options": {"expires": 55}},
+    # P8: overnight quotes + bars; idles outside 20:00-04:20 ET inside the task
+    "market-overnight-collect": {"task": "market.overnight_collect", "schedule": 60.0,
+                                 "options": {"expires": 55}},
 })
 
 
