@@ -86,7 +86,6 @@ docker compose logs -f celery-worker
 
 # 测试：make test 跑 host venv 上的 backend + quant 两套
 make test
-make test-docker        # 或者跑在容器里
 
 # quant 测试 + 回测（host venv，见 quant/README.md）
 make test-quant                       # 跑在 postgres-test；直接 pytest 连库的测试会被拒

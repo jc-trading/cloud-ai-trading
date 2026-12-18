@@ -84,7 +84,6 @@ make test            # backend + quant，跑在 host venv 上，两套都跑在 
 make test-backend    # 跑在测试专用 postgres-test（127.0.0.1:5434，每次重建），不碰 live 库
 docker compose stop postgres-test   # 只停测试库（make test-db 会再起；整套 down 要加 --profile test）
 make test-quant      # 同样跑在 postgres-test（127.0.0.1:5434，每次重建）
-make test-docker     # 跑在容器里，连 live 库；e17/e18 等按设计会红，不作验收标准
 make lock            # requirements.in 改动后重新冻结 requirements.txt
 ```
 

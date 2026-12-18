@@ -254,28 +254,21 @@ async def get_user(user_id: str, db: DB):
 
 ### Unit Tests (Local)
 
-```bash
-# Install test dependencies
-pip install pytest pytest-asyncio httpx
-
-# Run tests
-pytest backend/tests/
-
-# With coverage
-pytest --cov=app backend/tests/
-```
-
-### Integration Tests (Docker)
+Tests run on the host venv against the test-only `postgres-test` container
+(127.0.0.1:5434/cloudaitrading_test, rebuilt every run), never the live DB.
+Any other non-empty `DATABASE_URL` / `DATABASE_URL_SYNC`, from the environment
+or from a `.env` in the current directory, is refused before a test starts.
 
 ```bash
-# Create test user
-curl -X POST http://localhost:8000/api/v1/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Test","email":"test@test.com","password":"Test123!"}'
+# Backend suite (creates backend/.venv on first run)
+make test-backend
 
-# Test protected endpoint
-curl http://localhost:8000/api/v1/auth/me \
-  -H "Authorization: Bearer TOKEN"
+# One file, or custom pytest args
+make test-backend PYTEST_TARGET=tests/test_news_alpaca.py
+make test-backend PYTEST_ARGS="-x -k intraday"
+
+# Backend + quant
+make test
 ```
 
 ---
@@ -300,10 +293,12 @@ docker compose logs backend
 # Check if postgres is healthy
 docker compose ps postgres
 
-# If unhealthy, reset
-docker compose down -v
-docker compose up -d postgres
+# If unhealthy, read why, then restart it (the data volume is kept)
+docker compose logs --tail=50 postgres
+docker compose restart postgres
 docker compose up -d backend
+
+# Never `docker compose down -v` here: -v deletes the live database volume
 ```
 
 ### Celery tasks not running

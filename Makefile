@@ -4,7 +4,6 @@
 #   make test-backend  backend/tests only, on the test-only postgres-test container (never the live DB)
 #   make test-db       start postgres-test, rebuild cloudaitrading_test from empty (test-backend / test-quant run it first)
 #   make test-quant    quant/tests only, on postgres-test as well
-#   make test-docker   both suites inside the running compose stack (on the live DB)
 #   make venv          (re)create backend/.venv from the pinned lock
 #   make lock          re-freeze backend/requirements.txt off the running image
 #   make test-backend PYTEST_TARGET=tests/test_news_alpaca.py   one file (QUANT_TARGET for quant)
@@ -14,13 +13,8 @@ PY312      ?= python3.12
 BACKEND_PY := $(ROOT)/backend/.venv/bin/python
 QUANT_PY   := $(ROOT)/quant/.venv/bin/python
 
-# Host DB URLs come from repo .env — no credentials duplicated here. They feed
-# test-docker only (quant.data.registry prefers the environment, which lets a
-# one-off run point elsewhere without touching the secret file); both host
-# suites run on postgres-test, see TEST_DATABASE_URL below.
-# The compose postgres is published on 5433 (a native PostgreSQL owns 5432).
-DATABASE_URL_SYNC ?= $(shell sed -n 's/^DATABASE_URL_SYNC=//p' $(ROOT)/.env 2>/dev/null)
-DATABASE_URL      ?= $(shell sed -n 's/^DATABASE_URL=//p' $(ROOT)/.env 2>/dev/null)
+# The DB URLs are set per target, only to postgres-test (TEST_DATABASE_URL
+# below); nothing here reads the live URLs in repo .env.
 PYTHONPATH        := $(ROOT)
 export DATABASE_URL_SYNC
 export DATABASE_URL
@@ -38,7 +32,7 @@ PYTEST_ARGS ?= -q
 PYTEST_TARGET ?= tests
 QUANT_TARGET ?= quant/tests
 
-.PHONY: test test-backend test-db test-quant test-docker venv lock
+.PHONY: test test-backend test-db test-quant venv lock
 
 test: test-backend test-quant
 
@@ -65,10 +59,6 @@ test-db: $(BACKEND_PY)
 
 test-quant: $(QUANT_PY) test-db
 	cd $(ROOT) && $(QUANT_PY) -m pytest $(QUANT_TARGET) $(PYTEST_ARGS)
-
-test-docker:
-	docker compose exec -T backend python -m pytest $(PYTEST_TARGET) $(PYTEST_ARGS)
-	docker compose exec -T backend python -m pytest $(QUANT_TARGET) $(PYTEST_ARGS)
 
 venv:
 	$(PY312) -m venv $(ROOT)/backend/.venv
