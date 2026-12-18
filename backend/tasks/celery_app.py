@@ -32,6 +32,7 @@ celery_app = Celery(
         "app.tasks.intraday_tasks",
         "app.tasks.outcome_tasks",
         "app.tasks.overnight_tasks",
+        "app.tasks.pool_tasks",
     ],
 )
 
@@ -57,7 +58,8 @@ celery_app.conf.update(
                  "news.cycle": {"queue": "news"},
                  "news.evaluate": {"queue": "news"},
                  "research.dispatch": {"queue": "research"},
-                 "intraday.nightly": {"queue": "bulk"}},
+                 "intraday.nightly": {"queue": "bulk"},
+                 "pool.refresh": {"queue": "bulk"}},
 )
 
 # NOTE: no autodiscover_tasks() — every task module is registered explicitly via
@@ -151,6 +153,9 @@ celery_app.conf.beat_schedule.update({
     # P8: overnight quotes + bars; idles outside 20:00-05:00 ET inside the task
     "market-overnight-collect": {"task": "market.overnight_collect", "schedule": 60.0,
                                  "options": {"expires": 55}},
+    # P8: B observation pool; the first slot of each 3-hour label builds it, later ones return
+    "pool-refresh": {"task": "pool.refresh", "schedule": crontab(minute="*/15"),
+                     "options": {"expires": 840}},
 })
 
 

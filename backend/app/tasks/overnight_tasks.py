@@ -6,9 +6,10 @@ beat on a fresh session (``last_error="timeout"``), and the orphaned collector
 thread keeps the night's flock, so the next tick returns "busy"
 (``last_error="busy"``) until it finishes.
 
-Until the pool log exists (P8 WU-B) the symbols are the stream's confirmed
-subscriptions from the ``market_stream`` heartbeat; while the stream reports
-none, the night's last list in ``state.json``. An auth or feed refusal alerts
+The symbols are the top 30 of the latest label in the B pool log for the
+night's session (P8 WU-B); without one, the stream's confirmed subscriptions
+from the ``market_stream`` heartbeat; while the stream reports none either, the
+night's last list in ``state.json``. An auth or feed refusal alerts
 once per night (``alerted``), and so does a night with no list at all
 (``alerted_nosym``); a flag is set only after the notify was delivered.
 ``last_ok_at`` is the night's last tick that finished, not busy and not refused,
@@ -41,8 +42,10 @@ def _client():
     return alpaca_rest._client()
 
 
-async def run_collect(db, *, now, client_fn, root, notify) -> str:
+async def run_collect(db, *, now, client_fn, root, pool_root, notify) -> str:
     from quant.data import overnight
+
+    from app.tasks import pool_tasks
 
     night = overnight.collect_night(now)
     if night is None:
@@ -51,9 +54,10 @@ async def run_collect(db, *, now, client_fn, root, notify) -> str:
     alerted, alerted_nosym = prev.get("alerted"), prev.get("alerted_nosym")
     same_night = prev.get("night") == night.isoformat()
     last_ok_at = prev.get("last_ok_at") if same_night else None
-    symbols = list((await _beat_meta(db, STREAM_BEAT)).get("subscribed") or [])
+    subscribed = list((await _beat_meta(db, STREAM_BEAT)).get("subscribed") or [])
     await db.commit()
-    symbols = symbols or overnight.night_symbols(night, root)
+    symbols = (pool_tasks.latest_symbols(night, pool_root) or subscribed
+               or overnight.night_symbols(night, root))
     if not symbols:
         if alerted_nosym != night.isoformat() and await notify(
                 f"⚠️ overnight_collect has no symbols for night {night}",
@@ -108,9 +112,12 @@ async def _overnight_collect() -> str:
     try:
         from quant.data import overnight
 
+        from app.tasks import pool_tasks
+
         async with CeleryAsyncSessionLocal() as db:
             return await run_collect(db, now=datetime.now(timezone.utc), client_fn=_client,
-                                     root=overnight.ROOT, notify=_notify)
+                                     root=overnight.ROOT, pool_root=pool_tasks.ROOT,
+                                     notify=_notify)
     except SoftTimeLimitExceeded:
         raise
     except Exception:

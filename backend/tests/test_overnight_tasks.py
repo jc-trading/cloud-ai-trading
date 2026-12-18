@@ -1,6 +1,6 @@
 """P8 WU-A market.overnight_collect: idle outside the night (no DB, no files),
-the stream's subscriptions as the symbol list with the night's last list as the
-fallback, the heartbeat fields, one delivered alert per night for an auth /
+the B pool log's latest label (top 30) as the symbol list, then the stream's
+subscriptions, then the night's last list as the fallback, the heartbeat fields, one delivered alert per night for an auth /
 feed refusal and for a night with no symbols, last_ok_at across tick outcomes
 and nights, the soft time limit and its timeout beat, an orphaned tick keeping
 the night busy, and the beat wiring (default queue, expires 55).
@@ -91,9 +91,11 @@ async def _stream(db, subscribed):
     await db.flush()
 
 
-async def _run(db, now, client, tmp_path, notify=None):
+async def _run(db, now, client, tmp_path, notify=None, pool_root=None):
     return await overnight_tasks.run_collect(db, now=now, client_fn=lambda: client,
-                                             root=tmp_path, notify=notify or FakeNotify())
+                                             root=tmp_path,
+                                             pool_root=pool_root or tmp_path / "no-pool",
+                                             notify=notify or FakeNotify())
 
 
 @pytest.mark.asyncio
@@ -106,7 +108,8 @@ async def test_outside_the_night_is_idle_without_db_or_files(tmp_path):
         raise AssertionError("client built while idle")
 
     got = await overnight_tasks.run_collect(NoDB(), now=NOON, client_fn=no_client,
-                                            root=tmp_path, notify=FakeNotify())
+                                            root=tmp_path, pool_root=tmp_path,
+                                            notify=FakeNotify())
     assert got == "idle"
     assert list(tmp_path.iterdir()) == []
 
@@ -126,6 +129,31 @@ async def test_symbols_come_from_the_stream_subscriptions(pg_session_rollback, t
                     "bar_rows": 0, "symbols_n": 3, "last_error": None, "alerted": None,
                     "alerted_nosym": None, "last_ok_at": NIGHT_1.isoformat()}
     assert (tmp_path / "2026-12-15" / "quotes.parquet").exists()
+
+
+def _pool_log(root, session, labels):
+    rows = []
+    for label, symbols in labels:
+        rows += [{"label": pd.Timestamp(label, tz="UTC"), "rank": i, "symbol": s}
+                 for i, s in enumerate(symbols, 1)]
+    root.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).sample(frac=1, random_state=1).to_parquet(root / f"{session}.parquet")
+
+
+@pytest.mark.asyncio
+async def test_symbols_come_from_the_latest_pool_label_first(pg_session_rollback, tmp_path):
+    db = pg_session_rollback
+    await _stream(db, ["NVDA", "AAPL"])
+    pool_root = tmp_path / "pool"
+    latest = [f"S{i:02d}" for i in range(35)]
+    _pool_log(pool_root, "2026-12-15", [("2026-12-14 20:00", ["OLD1", "OLD2"]),
+                                         ("2026-12-14 23:00", latest)])
+    _pool_log(pool_root, "2026-12-16", [("2026-12-14 23:00", ["NEXT"])])
+    client = FakeClient()
+    assert await _run(db, NIGHT_1, client, tmp_path / "on", pool_root=pool_root) == "ok"
+    (req,) = client.quote_reqs
+    assert req.symbol_or_symbols == latest[:30]
+    assert (await _meta(db))["symbols_n"] == 30
 
 
 @pytest.mark.asyncio
