@@ -16,9 +16,11 @@ pip install -r quant/requirements.txt
 ## Run tests
 
 ```bash
-# from repo root, with the venv active
-pytest quant/tests
+# from repo root: runs on postgres-test (127.0.0.1:5434), rebuilt every run
+make test-quant
 ```
+
+A bare `pytest quant/tests` still runs, but its DB tests are refused (live `.env` DSN).
 
 ## Layout
 

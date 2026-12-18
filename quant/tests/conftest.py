@@ -8,13 +8,14 @@ the unit tests run on the host venv with no database at all.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import datetime
 
 import pytest
 
 from quant import config
-from quant.data import backfill, fetch, store
+from quant.data import backfill, fetch, registry, store
 from quant.data.registry import FileRow
 
 
@@ -73,6 +74,47 @@ def _no_live_registry(monkeypatch) -> None:
     that writes bars without the fake would silently register them in the shared
     dev DB. Autouse runs before the fixtures that inject the fake over it."""
     monkeypatch.setattr(store, "_registry", _NoRegistry())
+
+
+TEST_DB = {"host": "127.0.0.1", "port": "5434", "dbname": "cloudaitrading_test"}
+
+
+def _test_db_refusal(dsn: str) -> str | None:
+    """None when ``dsn`` targets the throwaway postgres-test DB, else the refusal
+    message. Judged on libpq's parsed fields, so a query parameter cannot fake the
+    target; the message names only host:port/dbname, never credentials."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    want = "{host}:{port}/{dbname}".format(**TEST_DB)
+    try:
+        parts = conninfo_to_dict(re.sub(r"^(postgres(?:ql)?)\+\w+://", r"\1://", dsn))
+    except Exception:
+        return f"refusing an unparseable DSN — quant tests run only on {want}: use `make test-quant`"
+    if (all(parts.get(k) == v for k, v in TEST_DB.items())
+            and parts.get("hostaddr", TEST_DB["host"]) == TEST_DB["host"]):
+        return None
+    got = f"{parts.get('hostaddr') or parts.get('host')}:{parts.get('port')}/{parts.get('dbname')}"
+    return f"refusing DB '{got}' — quant tests run only on {want}: use `make test-quant`"
+
+
+@pytest.fixture(autouse=True)
+def _test_db_only(monkeypatch) -> None:
+    """Every real PostgreSQL connection a quant test opens takes its DSN from
+    ``registry._dsn``, which falls back to the live repo .env. Refuse any DSN
+    but the throwaway postgres-test DB (``make test-db``) before connecting, the
+    same rule as the Makefile guard."""
+    resolve = registry._dsn
+
+    def guarded() -> str:
+        dsn = resolve()
+        refusal = _test_db_refusal(dsn)
+        if refusal:
+            # pytest.fail, not assert: registry._connect turns an Exception into the
+            # "unreachable" RuntimeError that the DB fixtures skip on
+            pytest.fail(refusal, pytrace=False)
+        return dsn
+
+    monkeypatch.setattr(registry, "_dsn", guarded)
 
 
 @pytest.fixture

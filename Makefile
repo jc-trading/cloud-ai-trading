@@ -2,8 +2,8 @@
 #
 #   make test          both suites on the host venvs (backend + quant)
 #   make test-backend  backend/tests only, on the test-only postgres-test container (never the live DB)
-#   make test-db       start postgres-test, rebuild cloudaitrading_test from empty (test-backend runs it first)
-#   make test-quant    quant/tests only
+#   make test-db       start postgres-test, rebuild cloudaitrading_test from empty (test-backend / test-quant run it first)
+#   make test-quant    quant/tests only, on postgres-test as well
 #   make test-docker   both suites inside the running compose stack (on the live DB)
 #   make venv          (re)create backend/.venv from the pinned lock
 #   make lock          re-freeze backend/requirements.txt off the running image
@@ -15,9 +15,9 @@ BACKEND_PY := $(ROOT)/backend/.venv/bin/python
 QUANT_PY   := $(ROOT)/quant/.venv/bin/python
 
 # Host DB URLs come from repo .env — no credentials duplicated here. They feed
-# test-quant and test-docker only (quant.data.registry prefers the environment,
-# which lets a one-off run point elsewhere without touching the secret file);
-# the backend suite runs on postgres-test, see TEST_DATABASE_URL below.
+# test-docker only (quant.data.registry prefers the environment, which lets a
+# one-off run point elsewhere without touching the secret file); both host
+# suites run on postgres-test, see TEST_DATABASE_URL below.
 # The compose postgres is published on 5433 (a native PostgreSQL owns 5432).
 DATABASE_URL_SYNC ?= $(shell sed -n 's/^DATABASE_URL_SYNC=//p' $(ROOT)/.env 2>/dev/null)
 DATABASE_URL      ?= $(shell sed -n 's/^DATABASE_URL=//p' $(ROOT)/.env 2>/dev/null)
@@ -42,8 +42,8 @@ QUANT_TARGET ?= quant/tests
 
 test: test-backend test-quant
 
-test-backend test-db: DATABASE_URL := $(TEST_DATABASE_URL)
-test-backend test-db: DATABASE_URL_SYNC := $(TEST_DATABASE_URL_SYNC)
+test-backend test-db test-quant: DATABASE_URL := $(TEST_DATABASE_URL)
+test-backend test-db test-quant: DATABASE_URL_SYNC := $(TEST_DATABASE_URL_SYNC)
 
 test-backend: test-db
 	cd $(ROOT)/backend && $(BACKEND_PY) -m pytest $(PYTEST_TARGET) $(PYTEST_ARGS)
@@ -63,7 +63,7 @@ test-db: $(BACKEND_PY)
 	cd $(ROOT)/backend && $(BACKEND_PY) -m tests._seed_system_account
 	cd $(ROOT)/backend && $(BACKEND_PY) -m alembic upgrade head
 
-test-quant: $(QUANT_PY)
+test-quant: $(QUANT_PY) test-db
 	cd $(ROOT) && $(QUANT_PY) -m pytest $(QUANT_TARGET) $(PYTEST_ARGS)
 
 test-docker:

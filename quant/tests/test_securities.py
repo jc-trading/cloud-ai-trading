@@ -127,6 +127,7 @@ def test_first_refresh_has_no_guard(monkeypatch):
 
 
 def test_fetch_alpaca_assets_keeps_an_exchange_the_sdk_enum_lacks(monkeypatch):
+    import requests
     from alpaca.trading.enums import AssetClass, AssetStatus
 
     from quant.data.providers import alpaca_rest
@@ -136,6 +137,7 @@ def test_fetch_alpaca_assets_keeps_an_exchange_the_sdk_enum_lacks(monkeypatch):
     class _FakeClient:
         def __init__(self, key, sec, **kwargs):
             seen["init"] = (key, sec, kwargs)
+            self._session = requests.Session()
 
         def get_all_assets(self, request):
             seen["request"] = request

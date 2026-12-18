@@ -89,8 +89,8 @@ make test
 make test-docker        # 或者跑在容器里
 
 # quant 测试 + 回测（host venv，见 quant/README.md）
-source quant/.venv/bin/activate && pytest quant/tests
-python -m quant.research.r09 --quick  # 校准 smoke；完整跑 ~1-2h
+make test-quant                       # 跑在 postgres-test；直接 pytest 连库的测试会被拒
+quant/.venv/bin/python -m quant.research.r09 --quick  # 校准 smoke；完整跑 ~1-2h
 
 # 前端
 cd frontend && npm run dev            # build: npm run build

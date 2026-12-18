@@ -173,13 +173,13 @@ def fetch_alpaca_assets() -> list:
     from alpaca.trading.enums import AssetClass, AssetStatus
     from alpaca.trading.requests import GetAssetsRequest
 
-    from quant.data.providers.alpaca_rest import _keys
+    from quant.data.providers.alpaca_rest import _keys, _with_timeout
 
     key, sec = _keys()
     mode = (dotenv_values(str(config.REPO_ROOT / ".env")).get("ALPACA_MODE")
             or os.environ.get("ALPACA_MODE") or "paper")
     # raw dicts: the SDK's Asset model rejects any exchange code missing from its enum
-    client = TradingClient(key, sec, paper=(mode != "live"), raw_data=True)
+    client = _with_timeout(TradingClient(key, sec, paper=(mode != "live"), raw_data=True))
     raw = client.get_all_assets(GetAssetsRequest(status=AssetStatus.ACTIVE,
                                                  asset_class=AssetClass.US_EQUITY))
     return [SimpleNamespace(symbol=a["symbol"], name=a.get("name"),
