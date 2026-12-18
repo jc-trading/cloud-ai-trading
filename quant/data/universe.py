@@ -8,14 +8,22 @@ The CSV is cached under cat-data/universe/ with its source URL + snapshot date
 recorded alongside (D3 requirement). If the download ever fails and no cache
 exists, callers must treat it as an OPEN ISSUE and NOT silently fall back to
 today's list.
+
+Upstream lags the index by weeks, so the tracked quant/data/sp500_overlay.csv
+(one add/remove per row, with source URL) extends it past its last snapshot.
+Every overlay row is applied at its effective date, `announced` ones included:
+an announced change that S&P later cancels must be edited out of the file by hand.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import re
 import urllib.request
 from datetime import date, datetime, timezone
 from functools import lru_cache
+from pathlib import Path
 
 import pandas as pd
 
@@ -27,6 +35,12 @@ _SOURCE_URL = (
 )
 _CSV_PATH = config.UNIVERSE_DIR / "sp500_changes.csv"
 _META_PATH = config.UNIVERSE_DIR / "sp500_changes.source.json"
+_OVERLAY_PATH = Path(__file__).with_name("sp500_overlay.csv")
+_OVERLAY_COLUMNS = ["effective_date", "action", "ticker", "reason", "source_url", "confidence"]
+_OVERLAY_CONFIDENCE = {"confirmed", "single-source", "announced"}
+_TICKER_RE = re.compile(r"^[A-Z]+(\.[A-Z])?$")
+
+logger = logging.getLogger(__name__)
 
 
 def download_constituents(*, force: bool = False) -> None:
@@ -55,7 +69,59 @@ def _changes() -> pd.DataFrame:
     df["date"] = pd.to_datetime(df["date"]).dt.date
     df = df.sort_values("date").reset_index(drop=True)
     df["members"] = df["tickers"].apply(lambda s: frozenset(str(s).split(",")))
-    return df[["date", "members"]]
+    return _apply_overlay(df[["date", "members"]], _OVERLAY_PATH)
+
+
+def _apply_overlay(ch: pd.DataFrame, overlay_path: Path) -> pd.DataFrame:
+    """Append one snapshot per overlay date after the last upstream snapshot.
+
+    Rows on or before the upstream end are ignored (upstream wins once it catches
+    up) and logged for pruning. Any row that cannot be applied cleanly raises
+    instead of being skipped."""
+    ov = pd.read_csv(overlay_path, dtype=str, keep_default_na=False)
+    missing = [c for c in _OVERLAY_COLUMNS if c not in ov.columns]
+    if missing:
+        raise ValueError(f"sp500 overlay: missing column(s) {missing} in {overlay_path}")
+    upstream_end = ch["date"].iloc[-1]
+    by_date: dict[date, list] = {}
+    stale: list[str] = []
+    for r in ov.itertuples(index=False):
+        label = f"{r.effective_date} {r.action} {r.ticker}"
+        try:
+            eff = date.fromisoformat(r.effective_date)
+        except ValueError:
+            raise ValueError(
+                f"sp500 overlay: unparseable effective_date in row {label!r}") from None
+        if r.action not in ("add", "remove"):
+            raise ValueError(f"sp500 overlay: unknown action in row {label!r}")
+        if r.confidence not in _OVERLAY_CONFIDENCE:
+            raise ValueError(f"sp500 overlay: unknown confidence {r.confidence!r} in row {label!r}")
+        ticker = r.ticker.strip()
+        if not _TICKER_RE.match(ticker):
+            raise ValueError(f"sp500 overlay: malformed ticker {r.ticker!r} in row {label!r}")
+        if eff <= upstream_end:
+            stale.append(label)
+        else:
+            by_date.setdefault(eff, []).append((r.action, ticker))
+    if stale:
+        logger.warning("sp500 overlay: %d row(s) on/before upstream end %s ignored, prune: %s",
+                       len(stale), upstream_end, "; ".join(stale))
+    members = set(ch["members"].iloc[-1])
+    extra = []
+    for eff in sorted(by_date):
+        for action, ticker in by_date[eff]:
+            if action == "add":
+                if ticker in members:
+                    raise ValueError(f"sp500 overlay: {eff} add {ticker} is already a member")
+                members.add(ticker)
+            else:
+                if ticker not in members:
+                    raise ValueError(f"sp500 overlay: {eff} remove {ticker} is not a member")
+                members.remove(ticker)
+        extra.append({"date": eff, "members": frozenset(members)})
+    if not extra:
+        return ch
+    return pd.concat([ch, pd.DataFrame(extra)], ignore_index=True)
 
 
 @lru_cache(maxsize=8192)

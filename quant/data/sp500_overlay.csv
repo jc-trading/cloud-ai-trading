@@ -1,0 +1,23 @@
+effective_date,action,ticker,reason,source_url,confidence
+2026-09-21,add,BE,quarterly rebalance,"https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600",confirmed
+2026-09-21,remove,TAP,quarterly rebalance,"https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600",confirmed
+2026-09-21,add,P,quarterly rebalance,"https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600",confirmed
+2026-09-21,remove,TTD,quarterly rebalance,"https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600",confirmed
+2026-09-21,add,ILMN,quarterly rebalance,"https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600",confirmed
+2026-09-21,remove,BLDR,quarterly rebalance,"https://press.spglobal.com/2026-09-04-Bloom-Energy,-Illumina,-and-Everpure-Set-to-Join-S-P-500-Others-to-Join-S-P-100,-S-P-MidCap-400,-and-S-P-SmallCap-600",confirmed
+2026-10-01,add,VYLR,Corteva spin-off; index holds 504 tickers until CTVA leaves on 2026-10-06,https://press.spglobal.com/2026-10-01-Vylor-Added-to-the-S-P-500-Twilio-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-10-06,remove,CTVA,Corteva moves to MidCap 400 after the spin-off,https://press.spglobal.com/2026-10-01-Vylor-Added-to-the-S-P-500-Twilio-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-10-06,add,TWLO,replaces WBD,https://press.spglobal.com/2026-10-01-Vylor-Added-to-the-S-P-500-Twilio-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-10-06,remove,WBD,acquired by Paramount Skydance,https://press.spglobal.com/2026-10-01-Vylor-Added-to-the-S-P-500-Twilio-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-10-06,remove,PSKY,rename,https://finviz.com/news/399291/paramount-completes-acquisition-of-warner-bros-discovery-creating-a-new-global-entertainment-leader-skydance,single-source
+2026-10-06,add,SKYD,rename,https://finviz.com/news/399291/paramount-completes-acquisition-of-warner-bros-discovery-creating-a-new-global-entertainment-leader-skydance,single-source
+2026-11-04,add,OKTA,replaces KVUE,https://press.spglobal.com/2026-10-30-Okta-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-11-04,remove,KVUE,acquired by Kimberly-Clark,https://press.spglobal.com/2026-10-30-Okta-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-12-02,add,SN,replaces AES,https://press.spglobal.com/2026-11-23-SharkNinja-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-12-02,remove,AES,acquired by GIP/EQT consortium,https://press.spglobal.com/2026-11-23-SharkNinja-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,confirmed
+2026-12-04,add,RKT,replaces TECH,https://press.spglobal.com/2026-12-01-Rocket-Companies-Set-to-Join-S-P-500,confirmed
+2026-12-04,remove,TECH,acquired by Merck KGaA,https://press.spglobal.com/2026-12-01-Rocket-Companies-Set-to-Join-S-P-500,confirmed
+2026-12-21,add,LNG,quarterly rebalance,https://press.spglobal.com/2026-12-04-Cheniere-Energy-and-Roivant-Sciences-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,announced
+2026-12-21,remove,ARE,quarterly rebalance,https://press.spglobal.com/2026-12-04-Cheniere-Energy-and-Roivant-Sciences-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,announced
+2026-12-21,add,ROIV,quarterly rebalance,https://press.spglobal.com/2026-12-04-Cheniere-Energy-and-Roivant-Sciences-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,announced
+2026-12-21,remove,MOS,quarterly rebalance,https://press.spglobal.com/2026-12-04-Cheniere-Energy-and-Roivant-Sciences-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600,announced
