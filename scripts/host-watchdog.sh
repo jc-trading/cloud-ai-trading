@@ -250,6 +250,26 @@ if [[ "$free_gb" =~ ^[0-9]+$ ]] && (( free_gb < MIN_FREE_GB )); then
   add "磁盘只剩 ${free_gb} GB (< ${MIN_FREE_GB}) — <10 GB 时 universe_sync fail-closed (quant/config.py MIN_FREE_DISK_GB), 2026-11-06 Docker VM 因此两次无响应"
 fi
 
+# 8) DB 备份新鲜度 — scripts/db-backup.sh 每天一份, 36h 没新的就是漏了一次以上
+backup_daily="${CAT_BACKUP_DIR:-runtime/backups}/daily"
+backup_newest=""
+for f in "$backup_daily"/cat_*.dump; do
+  [[ -e "$f" || -L "$f" ]] && backup_newest=$f
+done
+backup_m=$(stat -f %m "$backup_newest" 2>/dev/null)
+if [[ -z "$backup_newest" ]]; then
+  add "DB 备份过期：$backup_daily 下没有任何 cat_*.dump"
+elif [[ ! -f "$backup_newest" || ! "$backup_m" =~ ^[0-9]+$ ]]; then
+  add "DB 备份状态读不出：${backup_newest##*/} 不是可读的普通文件"
+else
+  backup_age_s=$(( $(date +%s) - backup_m ))
+  if (( backup_age_s < -300 )); then
+    add "DB 备份状态读不出：${backup_newest##*/} 的 mtime 在未来 $(( -backup_age_s / 60 )) 分钟后"
+  elif (( backup_age_s > 36 * 3600 )); then
+    add "DB 备份过期：最新一份 ${backup_newest##*/} 已 $(( backup_age_s / 3600 )) 小时 (> 36h)"
+  fi
+fi
+
 # --- 判定 + 冷却 -----------------------------------------------------------
 if [[ "${1:-}" == "--test" ]]; then
   notify "✅ CAT host-watchdog 测试告警 — 送达路径正常 ($(date '+%F %H:%M'))"
