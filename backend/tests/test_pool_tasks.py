@@ -374,8 +374,8 @@ def test_backfill_resumes_by_day(tmp_path):
     root = tmp_path / "news_hist"
     fetch = DayFetch(fail_on=date(2026, 5, 2))
     stats = history.backfill(date(2026, 4, 30), date(2026, 5, 3), root=root, fetch=fetch,
-                             opener=object())
-    assert fetch.days == [date(2026, 4, 30), date(2026, 5, 1), date(2026, 5, 2)]
+                             opener=object(), sleep=lambda _: None)
+    assert fetch.days == [date(2026, 4, 30), date(2026, 5, 1)] + [date(2026, 5, 2)] * 4
     assert stats["days"] == 2 and stats["stopped"].startswith("2026-05-02: HTTPError")
     assert json.loads((root / "_done.json").read_text()) == ["2026-04-30", "2026-05-01"]
     assert {p.name for p in root.glob("*.parquet")} == {"2026-04.parquet", "2026-05.parquet"}
@@ -396,6 +396,54 @@ def test_backfill_fills_a_day_the_live_task_only_partly_wrote(tmp_path):
                              opener=object())
     assert fetch.days == [date(2026, 11, 20)] and stats["rows"] == 1
     assert set(pd.read_parquet(root / "2026-11.parquet")["id"]) == {"700", "20"}
+
+
+class ScriptedFetch:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = 0
+
+    def __call__(self, start, end, *, max_pages, timeout, opener, sleep):
+        self.calls += 1
+        truncated, error = self.results.pop(0)
+        return [_item(self.calls, f"{start.date()} 0{self.calls}:00", ["AAA"])], truncated, error
+
+
+def _run_one_day(root, fetch):
+    slept, logged = [], []
+    stats = history.backfill(date(2026, 4, 29), date(2026, 4, 29), root=root, fetch=fetch,
+                             opener=object(), sleep=slept.append, log=logged.append)
+    return stats, slept, logged
+
+
+def test_backfill_retries_a_day_after_a_fetch_error(tmp_path):
+    root = tmp_path / "news_hist"
+    fetch = ScriptedFetch([(True, "URLError: <urlopen error timed out>"), (False, None)])
+    stats, slept, logged = _run_one_day(root, fetch)
+    assert fetch.calls == 2 and slept == [30]
+    assert stats["retries"] == 1 and stats["days"] == 1 and stats["stopped"] is None
+    assert logged[0] == "2026-04-29 retry 1 after URLError: <urlopen error timed out>"
+    assert json.loads((root / "_done.json").read_text()) == ["2026-04-29"]
+    assert set(pd.read_parquet(root / "2026-04.parquet")["id"]) == {"1", "2"}
+
+
+def test_backfill_stops_after_the_last_retry_still_errors(tmp_path):
+    root = tmp_path / "news_hist"
+    fetch = ScriptedFetch([(True, "URLError: timed out")] * 4)
+    stats, slept, logged = _run_one_day(root, fetch)
+    assert fetch.calls == 4 and slept == [30, 120, 300] and len(logged) == 3
+    assert stats["retries"] == 3 and stats["days"] == 0
+    assert stats["stopped"] == "2026-04-29: URLError: timed out"
+    assert not (root / "_done.json").exists()
+
+
+def test_backfill_does_not_retry_a_truncated_day(tmp_path):
+    root = tmp_path / "news_hist"
+    fetch = ScriptedFetch([(True, None)])
+    stats, slept, logged = _run_one_day(root, fetch)
+    assert fetch.calls == 1 and slept == [] and logged == []
+    assert stats["retries"] == 0 and stats["stopped"] == "2026-04-29: truncated"
+    assert not (root / "_done.json").exists()
 
 
 def test_backfill_paces_requests(monkeypatch):

@@ -8,7 +8,8 @@ edit of an article cannot change what a past count saw. Writers serialise on
 ``{root}/../_locks/news_hist.lock``.
 
 The backfill CLI walks UTC days oldest first, marks each finished day in
-``{root}/_done.json`` and stops at the first error or truncated day, so a re-run
+``{root}/_done.json``, retries a day whose fetch errored after each of
+``RETRY_SLEEPS_S``, and stops at a day still erroring or truncated, so a re-run
 resumes there:
 
     python -m app.modules.news.history --start 2026-04-29 --end 2026-12-17 [--rpm 120] [--root PATH]
@@ -38,6 +39,7 @@ KEYS = ["id", "symbol"]
 DONE_FILE = "_done.json"
 DAY_MAX_PAGES = 1000
 TIMEOUT_S = 20.0
+RETRY_SLEEPS_S = (30, 120, 300)
 
 
 def lock_path(root: Path = ROOT) -> Path:
@@ -159,10 +161,12 @@ def backfill(start: date, end: date, *, root: Path = ROOT, rpm: int = 120,
              clock=time.monotonic, log=lambda *_: None) -> dict:
     """Fetch every UTC day in [start, end] not yet in ``_done.json``, oldest
     first, at most ``rpm`` requests a minute. A day is marked done only after a
-    complete, error-free fetch is on disk; the first failure stops the run."""
+    complete, error-free fetch is on disk. A fetch error refetches the whole day
+    after each of ``RETRY_SLEEPS_S``; a day still erroring, or truncated, stops
+    the run."""
     root = Path(root)
     stats = {"days": 0, "skipped": 0, "requests": 0, "api_errors": 0, "items": 0,
-             "rows": 0, "stopped": None}
+             "rows": 0, "retries": 0, "stopped": None}
     opener = opener or _paced_opener(rpm, stats, sleep, clock)
     done = _read_done(root)
     day = start
@@ -172,11 +176,17 @@ def backfill(start: date, end: date, *, root: Path = ROOT, rpm: int = 120,
             day += timedelta(days=1)
             continue
         lo = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-        items, truncated, error = fetch(lo, lo + timedelta(days=1), max_pages=DAY_MAX_PAGES,
-                                        timeout=TIMEOUT_S, opener=opener, sleep=sleep)
-        rows = append_items(items, root=root)
-        stats["items"] += len(items)
-        stats["rows"] += rows
+        for attempt in range(len(RETRY_SLEEPS_S) + 1):
+            items, truncated, error = fetch(lo, lo + timedelta(days=1), max_pages=DAY_MAX_PAGES,
+                                            timeout=TIMEOUT_S, opener=opener, sleep=sleep)
+            rows = append_items(items, root=root)
+            stats["items"] += len(items)
+            stats["rows"] += rows
+            if not error or attempt == len(RETRY_SLEEPS_S):
+                break
+            stats["retries"] += 1
+            log(f"{day} retry {attempt + 1} after {error}")
+            sleep(RETRY_SLEEPS_S[attempt])
         if error or truncated:
             stats["stopped"] = f"{day}: {error or 'truncated'}"
             break
