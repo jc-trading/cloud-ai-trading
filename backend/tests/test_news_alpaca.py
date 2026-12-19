@@ -2,11 +2,14 @@
 behaviour. Every test injects a fake opener and explicit keys — ``_keys()``
 would read the real repo .env on the host."""
 
+import http.client
 import io
 import json
 import urllib.error
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
+
+import pytest
 
 from app.modules.news import alpaca_news
 
@@ -101,26 +104,48 @@ def test_503_three_times_gives_up_without_raising():
     assert slept == [2, 4]
 
 
-def test_non_retryable_http_error_is_not_retried():
-    opener = _Opener(_http_error(403))
+@pytest.mark.parametrize("code", [401, 403])
+def test_non_retryable_http_error_is_not_retried(code):
+    opener = _Opener(_http_error(code))
     items, truncated, error = _fetch(opener)
     assert (items, truncated) == ([], True) and error.startswith("HTTPError")
     assert len(opener.calls) == 1
 
 
-def test_url_error_on_page_two_keeps_page_one():
-    opener = _Opener(_page([1, 2], "a"), urllib.error.URLError("dns down"))
-    items, truncated, error = _fetch(opener)
+@pytest.mark.parametrize("exc", [
+    urllib.error.URLError(TimeoutError("timed out")),
+    TimeoutError("timed out"),
+    ConnectionResetError(54, "Connection reset by peer"),
+    http.client.RemoteDisconnected("closed"),
+    http.client.IncompleteRead(b"partial"),
+], ids=lambda e: type(e).__name__)
+def test_transient_network_error_once_then_success_recovers(exc):
+    slept = []
+    opener = _Opener(_page([1], "a"), exc, _page([2], None))
+    items, truncated, error = alpaca_news.fetch(START, END, max_pages=5, timeout=20.0,
+                                                opener=opener, keys=KEYS, sleep=slept.append)
+    assert [i["id"] for i in items] == [1, 2]
+    assert (truncated, error) == (False, None)
+    assert slept == [1]
+    assert len(opener.calls) == 3
+
+
+def test_url_error_on_every_attempt_keeps_page_one():
+    slept = []
+    opener = _Opener(_page([1, 2], "a"), *[urllib.error.URLError("timed out")] * 4)
+    items, truncated, error = alpaca_news.fetch(START, END, max_pages=5, timeout=20.0,
+                                                opener=opener, keys=KEYS, sleep=slept.append)
     assert [i["id"] for i in items] == [1, 2]
     assert truncated is True
-    assert error.startswith("URLError")
-    assert len(opener.calls) == 2
+    assert error == "URLError: <urlopen error timed out>"
+    assert len(opener.calls) == 5
+    assert slept == [1, 2, 4]
 
 
-def test_timeout_is_not_retried():
-    opener = _Opener(TimeoutError("timed out"))
+def test_timeout_on_every_attempt_gives_up_without_raising():
+    opener = _Opener(*[TimeoutError("timed out")] * 4)
     assert _fetch(opener) == ([], True, "TimeoutError: timed out")
-    assert len(opener.calls) == 1
+    assert len(opener.calls) == 4
 
 
 def test_bad_json_stops_without_raising():
@@ -129,12 +154,14 @@ def test_bad_json_stops_without_raising():
             self.calls.append((request, timeout))
             return io.BytesIO(b"<html>")
 
-    items, truncated, error = _fetch(_BadJson())
+    opener = _BadJson()
+    items, truncated, error = _fetch(opener)
     assert (items, truncated) == ([], True) and error.startswith("JSONDecodeError")
+    assert len(opener.calls) == 1
 
 
 def test_error_text_is_capped_at_300():
-    opener = _Opener(urllib.error.URLError("x" * 1000))
+    opener = _Opener(*[urllib.error.URLError("x" * 1000)] * 4)
     assert len(_fetch(opener)[2]) == 300
 
 

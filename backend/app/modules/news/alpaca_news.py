@@ -14,6 +14,8 @@ from quant.data.providers.alpaca_rest import _keys
 NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
 _PAGE_LIMIT = 50
 _BACKOFF_S = (2, 4)
+_NET_BACKOFF_S = (1, 2, 4)
+_NET_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead)
 
 
 def _rfc3339(dt: datetime) -> str:
@@ -25,13 +27,24 @@ def _retryable(e: urllib.error.HTTPError) -> bool:
 
 
 def _get_page(url, headers, timeout, opener, sleep) -> dict:
-    for attempt in range(len(_BACKOFF_S) + 1):
+    """GET one page. HTTP 429/5xx and transient network failures (timeouts,
+    resets, dropped connections) each retry on their own backoff schedule; any
+    other error, or a schedule run dry, re-raises to ``fetch``."""
+    http_retries = net_retries = 0
+    while True:
         try:
             with opener(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as e:
-            if _retryable(e) and attempt < len(_BACKOFF_S):
-                sleep(_BACKOFF_S[attempt])
+            if _retryable(e) and http_retries < len(_BACKOFF_S):
+                sleep(_BACKOFF_S[http_retries])
+                http_retries += 1
+                continue
+            raise
+        except _NET_ERRORS:
+            if net_retries < len(_NET_BACKOFF_S):
+                sleep(_NET_BACKOFF_S[net_retries])
+                net_retries += 1
                 continue
             raise
 
